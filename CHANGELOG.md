@@ -3,6 +3,13 @@
 What changed in each NOTORYX Ops build. Test builds are published as `v<version>-test.<n>`.
 Written from the git history; versions with no notes were version bumps that shipped the changes above them.
 
+## Unreleased
+
+- Live map: **click a packet** in the list to open its detail: packet hash, type, flood or direct route, hop count, channel, sender where the packet carries one, and every copy the station heard with its time, observer, SNR and RSSI. The hash and the path are selectable text, each with a **Copy** button.
+- Live map: the picked packet's **path is drawn on the map**, hop by hop with numbered stops, and other routes fade until you close it. Each hop shows the repeater's name when only one node fits its hash, and says so when several nodes share it. Legs that skip a hop with no single known place are dotted. It keeps working while packets arrive, while the list is paused and in the time machine.
+- Live map: a node's popup now shows its **full public key** with a Copy button and its **recent packets** (sent by it or passed on by it). Click one to follow that packet.
+- Packets: **Open in Packets** from the detail lists only the copies of that packet (`/packets?hash=...`), with the raw bytes and full decode.
+
 ## 0.1.38 (14 December 2026)
 
 - Channels: **names for hashtag channels** the station hears but has no key for. A hashtag channel's key is made from its name, so the station tests a built-in list of common names against packets it has stored, and shows a name only when it really unlocks a packet. Found channels get an **Add** button.

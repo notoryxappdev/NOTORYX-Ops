@@ -270,8 +270,11 @@ class Store:
 
     def recent_packets(self, limit=200, before: float | None = None, ptype: str | None = None,
                        observer: str | None = None, since: float | None = None,
-                       hide_ignored: bool = True) -> list[dict[str, Any]]:
+                       hide_ignored: bool = True, phash: str | None = None) -> list[dict[str, Any]]:
         where, args = [], []
+        if phash:
+            where.append("hash = ?")
+            args.append(phash.lower())
         if hide_ignored:
             where.append(PKT_NOT_IGNORED)
         if before:
@@ -295,6 +298,42 @@ class Store:
         for r in rows:
             r["path"] = json.loads(r["path"])
         return rows
+
+    def node_packets(self, public_key: str, since: float, limit: int = 8, scan: int = 4000) -> list[dict[str, Any]]:
+        """The latest packets heard from a node or passed on by it, newest first, one row per packet.
+
+        Only an advert names its sender by full key. Everything else carries short hashes, so a match on those
+        means "this node or another one that shares the hash"; the caller says how many nodes share it.
+        "from" = the node's own advert or a sender hash that fits its key; "through" = a hop hash that fits.
+        """
+        key = public_key.lower()
+        rows = self.q(
+            "SELECT id, hash, received_at, ptype, route, hops, path, snr, rssi, observer, node_key, src_hash, summary"
+            f" FROM packets WHERE received_at >= ? AND {PKT_NOT_IGNORED}"
+            " AND (node_key = ? OR src_hash = ? OR path LIKE ?) ORDER BY received_at DESC LIMIT ?",
+            (since, key, key[:2], f'%"{key[:2]}%', scan),
+        )
+        out: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            path = json.loads(r["path"])
+            if r["node_key"] == key or (r["node_key"] is None and r["src_hash"] == key[:2]):
+                role = "from"
+            elif any(h and key.startswith(h.lower()) for h in path):
+                role = "through"
+            else:
+                continue  # the LIKE matched a longer hash that belongs to another node
+            seen = out.get(r["hash"])
+            if seen:
+                seen["copies"] += 1
+                continue
+            if len(out) >= limit:
+                continue
+            r["path"] = path
+            r["role"] = role
+            r["copies"] = 1
+            del r["node_key"]
+            out[r["hash"]] = r
+        return list(out.values())
 
     def prune(self, packet_days: int, history_days: int, batch: int = 5000) -> int:
         """Drop rows older than the retention settings, a batch at a time so pages never wait long.

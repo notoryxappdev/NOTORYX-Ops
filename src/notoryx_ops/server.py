@@ -446,8 +446,8 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
     # ---- packets ------------------------------------------------------------
     @app.get("/api/packets")
     def packets(limit: int = 200, before: float | None = None, type: str | None = None,
-                observer: str | None = None, since: float | None = None):
-        return st.store.recent_packets(limit, before, type, observer, since)
+                observer: str | None = None, since: float | None = None, hash: str | None = None):
+        return st.store.recent_packets(limit, before, type, observer, since, phash=hash)
 
     @app.get("/api/packets/{phash}")
     def packet_detail(phash: str):
@@ -461,7 +461,11 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
             msg = m.__dict__ if m else None
         for r in rows:
             r["path"] = json.loads(r["path"])
-        return {"decoded": pkt.to_dict(), "message": msg, "receptions": rows}
+        # A channel hash is one byte, so a name is only a match by hash unless the message above decrypted.
+        named = [c.name for c in st.channels if pkt.channel_hash and c.hash == pkt.channel_hash]
+        return {"decoded": pkt.to_dict(), "message": msg, "receptions": rows,
+                "channel_name": msg["channel"] if msg else (named[0] if len(named) == 1 else None),
+                "channel_verified": msg is not None}
 
     @app.post("/api/decode")
     def decode(body: DecodeIn):
@@ -512,6 +516,18 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
             r["telemetry"] = _telemetry_summary(t["lpp"]) if t else None
             r["telemetry_at"] = t["received_at"] if t else None
         return mark(rows)
+
+    @app.get("/api/nodes/{public_key}/packets")
+    def node_packets(public_key: str, limit: int = 8, hours: float = 24):
+        """Recent packets heard from or through a node, for the map's node popup."""
+        key = public_key.lower()
+        if len(key) != 64 or any(ch not in "0123456789abcdef" for ch in key):
+            raise HTTPException(400, "That isn't a full public key.")
+        hours = max(0.25, min(hours, 24 * 7))
+        shared = st.store.one("SELECT COUNT(*) n FROM nodes WHERE prefix = ? AND public_key != ?", (key[:2], key))
+        return {"public_key": key, "prefix": key[:2], "shares_prefix_with": shared["n"] if shared else 0,
+                "hours": hours,
+                "packets": st.store.node_packets(key, time.time() - hours * 3600, max(1, min(limit, 50)))}
 
     @app.get("/api/nodes/{public_key}/reach")
     def node_reach_ep(public_key: str):
