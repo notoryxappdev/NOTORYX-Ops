@@ -1,6 +1,6 @@
 """Checks for newer NOTORYX Ops versions and add-ons, and fetches them with checksums.
 
-Everything comes from the public notoryx-ops-releases project on GitLab, read through GitLab's
+Everything comes from the public NOTORYX-Ops-Releases repository on GitHub, read through GitHub's
 public releases API (no sign-in needed). Each release carries a SHA256SUMS file: it names the
 release's files, and every download is checked against it before use.
 Nothing is installed without someone pressing a button in the dashboard.
@@ -20,16 +20,15 @@ from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from . import __version__
 from .net import urlopen
 
 log = logging.getLogger(__name__)
 
-RELEASES_PROJECT = "notoryx1/notoryx-ops-releases"
-RELEASES_URL = f"https://gitlab.com/{RELEASES_PROJECT}/-/releases"
-API = f"https://gitlab.com/api/v4/projects/{quote(RELEASES_PROJECT, safe='')}/releases?per_page=20"
+RELEASES_REPO = "notoryxappdev/NOTORYX-Ops-Releases"
+RELEASES_URL = f"https://github.com/{RELEASES_REPO}/releases"
+API = f"https://api.github.com/repos/{RELEASES_REPO}/releases?per_page=20"
 CACHE_SECONDS = 3600
 
 # Add-ons the dashboard can install: wheel name prefix -> package name and what it is.
@@ -64,7 +63,8 @@ def installed_version(package: str) -> str | None:
 
 
 def _get(url: str, timeout: float = 15) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "notoryx-ops"})
+    req = urllib.request.Request(url, headers={"User-Agent": "notoryx-ops", "Accept": "application/vnd.github+json"}
+                                 if url.startswith("https://api.github.com/") else {"User-Agent": "notoryx-ops"})
     with urlopen(req, timeout=timeout) as r:
         return r.read()
 
@@ -88,17 +88,17 @@ def _sums(url: str) -> dict[str, str]:
 
 
 def _links(rel: dict[str, Any]) -> dict[str, str]:
-    """A GitLab release's attached files: name -> download URL."""
+    """A GitHub release's attached files: name -> download URL."""
     out = {}
-    for link in (rel.get("assets") or {}).get("links") or []:
-        name, url = link.get("name") or "", link.get("direct_asset_url") or link.get("url") or ""
+    for link in rel.get("assets") or []:
+        name, url = link.get("name") or "", link.get("browser_download_url") or ""
         if name and url.startswith("https://"):
             out[name] = url
     return out
 
 
 def releases(force: bool = False) -> list[dict[str, Any]]:
-    """App releases (tags starting with v), newest first, from GitLab. Cached for an hour;
+    """App releases (tags starting with v), newest first, from GitHub. Cached for an hour;
     a failed check keeps showing the last good answer."""
     fresh = time.time() - _cache["at"] < CACHE_SECONDS
     if _cache["releases"] is not None and (fresh and not force):
@@ -110,17 +110,19 @@ def releases(force: bool = False) -> list[dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001
         if _cache["releases"] is not None:
             return _cache["releases"]
-        raise UpdateError(f"Couldn't reach GitLab to check for updates: {exc}") from exc
+        raise UpdateError(f"Couldn't reach GitHub to check for updates: {exc}") from exc
     out = []
     for r in data:
         tag = r.get("tag_name") or ""
         v = parse_version(tag)
         if not v:
             continue
-        url = ((r.get("_links") or {}).get("self")) or f"{RELEASES_URL}/{tag}"
+        if r.get("draft"):
+            continue
+        url = r.get("html_url") or f"{RELEASES_URL}/tag/{tag}"
         out.append({"tag": tag, "version": ".".join(map(str, v)), "key": v, "name": r.get("name") or tag,
-                    "url": url, "notes": _notes_text(r.get("description") or ""),
-                    "published": r.get("released_at") or r.get("created_at") or "",
+                    "url": url, "notes": _notes_text(r.get("body") or ""),
+                    "published": r.get("published_at") or r.get("created_at") or "",
                     "assets": None, "links": _links(r)})
     out.sort(key=lambda r: r["key"], reverse=True)
     if out:

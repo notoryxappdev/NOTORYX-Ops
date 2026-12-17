@@ -6,21 +6,21 @@ import pytest
 
 from notoryx_ops import __version__, updates
 
-BASE = "https://gitlab.com/api/v4/projects/1/packages/generic/notoryx-ops"
+BASE = "https://github.com/x/y/releases/download"
 
 
 def api_answer(version, names):
-    """What GitLab's releases API says: an add-on release, the newest app release and an old one."""
+    """What GitHub's releases API says: a draft, an add-on release, the newest app release and an old one."""
     def links(tag):
-        return [{"name": n, "url": f"https://gitlab.com/x/y/-/releases/{tag}/downloads/{n}",
-                 "direct_asset_url": f"{BASE}/{tag}/{n}"} for n in names]
+        return [{"name": n, "browser_download_url": f"{BASE}/{tag}/{n}"} for n in names]
     tag = f"v{version}-test.1"
     return json.dumps([
-        {"tag_name": "meshtastic-addon-v0.1.1", "name": "Meshtastic add-on 0.1.1", "description": ""},
-        {"tag_name": tag, "name": f"NOTORYX Ops {version}", "released_at": "2026-12-02T00:00:00Z",
-         "description": f"Intro\n\n## New in {version}\n- **Big thing.** It works.\n- Small thing",
-         "_links": {"self": f"https://gitlab.com/x/y/-/releases/{tag}"}, "assets": {"links": links(tag)}},
-        {"tag_name": "v0.0.1-test.1", "name": "old", "description": "", "assets": {"links": []}},
+        {"tag_name": "v100.0.0-test.1", "name": "not out yet", "draft": True, "body": "", "assets": []},
+        {"tag_name": "meshtastic-addon-v0.1.1", "name": "Meshtastic add-on 0.1.1", "body": ""},
+        {"tag_name": tag, "name": f"NOTORYX Ops {version}", "published_at": "2026-12-02T00:00:00Z",
+         "prerelease": True, "body": f"Intro\n\n## New in {version}\n- **Big thing.** It works.\n- Small thing",
+         "html_url": f"https://github.com/x/y/releases/tag/{tag}", "assets": links(tag)},
+        {"tag_name": "v0.0.1-test.1", "name": "old", "body": None, "assets": []},
     ])
 
 
@@ -70,7 +70,7 @@ def test_notes_and_link_come_from_the_release(monkeypatch):
     serve(monkeypatch, {"notoryx-ops-99.0.0-mac.zip": b"app"})
     latest = updates.summary()["latest"]
     assert "## New in 99.0.0" in latest["notes"] and "- Big thing. It works." in latest["notes"]
-    assert latest["url"] == "https://gitlab.com/x/y/-/releases/v99.0.0-test.1"
+    assert latest["url"] == "https://github.com/x/y/releases/tag/v99.0.0-test.1"
 
 
 def test_a_release_without_checksums_offers_nothing_to_download(monkeypatch, tmp_path):
@@ -81,8 +81,9 @@ def test_a_release_without_checksums_offers_nothing_to_download(monkeypatch, tmp
         updates.download("notoryx-ops-99.0.0-mac.zip", tmp_path)
 
 
-def test_checks_gitlab_not_github():
-    assert updates.API.startswith("https://gitlab.com/api/v4/projects/notoryx1%2Fnotoryx-ops-releases/")
+def test_checks_the_github_releases_repo():
+    assert updates.API.startswith("https://api.github.com/repos/notoryxappdev/NOTORYX-Ops-Releases/releases")
+    assert updates.RELEASES_URL == "https://github.com/notoryxappdev/NOTORYX-Ops-Releases/releases"
 
 
 def test_download_checks_the_checksum(monkeypatch, tmp_path):

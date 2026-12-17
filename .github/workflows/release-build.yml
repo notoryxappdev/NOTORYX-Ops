@@ -1,18 +1,19 @@
 name: Release build
 
 # Builds every download for one version on GitHub's free runners, then publishes the files
-# to the public GitLab releases project (notoryx1/notoryx-ops-releases), where the app's
-# Update button looks. Source of truth is GitLab; this GitHub repo is only a build copy.
+# as a prerelease on the public releases repository (notoryxappdev/NOTORYX-Ops-Releases),
+# where the app's Update button looks.
 #
-# Start it with a tag push (v0.1.29-test.29) or by hand with a tag. Without a tag it only builds.
-# Needs the GITLAB_RELEASES_TOKEN secret: a GitLab token with api scope on the releases project.
+# Start it with a tag push (v0.1.39-test.39) or by hand with a tag. Without a tag it only builds.
+# Publishing needs the RELEASES_TOKEN secret: a GitHub token that can write releases on the
+# releases repository. Without it the files stay on the run as an artifact, to publish by hand.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish on GitLab, e.g. v0.1.29-test.29 (empty = build only)"
+        description: "Release tag to publish, e.g. v0.1.39-test.39 (empty = build only)"
         required: false
         default: ""
       notes:
@@ -142,8 +143,8 @@ jobs:
     if: ${{ github.event_name == 'push' || inputs.tag != '' }}
     runs-on: ubuntu-24.04
     env:
-      TOKEN: ${{ secrets.GITLAB_RELEASES_TOKEN }}
-      API: https://gitlab.com/api/v4/projects/89744504
+      GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+      REPO: notoryxappdev/NOTORYX-Ops-Releases
       TAG: ${{ inputs.tag || github.ref_name }}
       NOTES: ${{ inputs.notes }}
       VERSION: ${{ needs.build.outputs.version }}
@@ -152,29 +153,15 @@ jobs:
         with:
           name: notoryx-ops-${{ needs.build.outputs.version }}
           path: out
-      - name: Publish to GitLab
+      - name: Publish to the releases repository
         run: |
           set -euo pipefail
-          [ -n "$TOKEN" ] || { echo "The GITLAB_RELEASES_TOKEN secret is not set."; exit 1; }
           case "$TAG" in "v$VERSION"|"v$VERSION"-*) ;; *) echo "Tag $TAG doesn't match version $VERSION."; exit 1 ;; esac
           (cd out && sha256sum -c SHA256SUMS)
-          for f in out/*; do
-            n=$(basename "$f")
-            curl --fail-with-body -sS --retry 3 -H "PRIVATE-TOKEN: $TOKEN" \
-              --upload-file "$f" "$API/packages/generic/notoryx-ops/$TAG/$n" > /dev/null
-            echo "uploaded $n"
-          done
-          python3 - > release.json <<'EOF'
-          import json, os, pathlib
-          api, tag, version = os.environ["API"], os.environ["TAG"], os.environ["VERSION"]
-          names = sorted(p.name for p in pathlib.Path("out").iterdir())
-          print(json.dumps({
-              "tag_name": tag, "ref": "main", "name": f"NOTORYX Ops {version} ({tag})",
-              "description": os.environ.get("NOTES") or f"NOTORYX Ops {version}.",
-              "assets": {"links": [{"name": n, "url": f"{api}/packages/generic/notoryx-ops/{tag}/{n}",
-                                    "link_type": "package"} for n in names]},
-          }))
-          EOF
-          curl --fail-with-body -sS -H "PRIVATE-TOKEN: $TOKEN" -H "Content-Type: application/json" \
-            --data @release.json "$API/releases" > /dev/null
-          echo "Published $TAG: https://gitlab.com/notoryx1/notoryx-ops-releases/-/releases/$TAG"
+          if [ -z "$GH_TOKEN" ]; then
+            echo "The RELEASES_TOKEN secret is not set: nothing published. The files are in this run's artifact."
+            exit 0
+          fi
+          gh release create "$TAG" out/* -R "$REPO" --prerelease \
+            --title "NOTORYX Ops $VERSION ($TAG)" --notes "${NOTES:-NOTORYX Ops $VERSION.}"
+          echo "Published $TAG: https://github.com/$REPO/releases/tag/$TAG"
