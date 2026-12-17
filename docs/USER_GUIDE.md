@@ -100,6 +100,36 @@ Two optional switches send numbers for public pages. Both are off until you turn
 - **7-day totals** sends 7-day counts (repeaters, nodes, countries, links) to a stats relay every 15 minutes, with a short key prefix and a country code per node. It needs the relay's address and a token from the relay owner. No names, positions, messages or fleet data are sent, and ignored nodes are left out.
 - **Live activity** adds what your station radio hears to the "NOTORYX network" numbers on meshmayhem.org. While it is on, the station sends sentinel.meshmayhem.org one summary every 5 minutes with radio traffic: how many packets it heard, the best signal, the most hops and a short scrambled ID for each node whose advert it heard, so a node heard by several stations is counted once. No message text, names, keys or positions are sent, and nothing names your station or its radio, but the server sees your internet address. It keeps a scrambled form of that address for a day to limit how often one address can send, and the summaries for 30 days. Packets from MQTT feeds and the station radio's own packets are not counted. A summary that can't be sent is dropped; only its node IDs wait for the next one. Turning the feature off stops sending and drops anything not yet sent. In the settings file it is `network_share` under `[integrations]`.
 
+## SOS alarm, team status and Go dark
+
+### SOS alarm
+
+When the station hears an SOS from the NOTORYX phone apps, on any channel it has the key for or as a direct message to the station radio, every open dashboard page and the kiosk screen show a full screen alarm with the sender, their position if the message had one, and the time. It also goes to your alert channels (Discord, ntfy, webhook) at the highest priority.
+
+- The alarm stays until an operator or admin presses **Acknowledge**. Who acknowledged it and when is saved, with an optional note, and listed under **SOS alarms** on the Field work page. Viewers can shrink the alarm to a bar but can't acknowledge it.
+- The phone apps repeat an SOS every few minutes. Repeats from the same sender update the one alarm; they don't stack. After it is acknowledged, repeats stay quiet for 30 minutes after the last one. An SOS after a longer gap, or after the sender sent an all clear, is a new alarm.
+- An **all clear** from the sender is shown on the alarm, but it still waits for an acknowledgement.
+- A **Need help** check-in raises the same alarm.
+- Acknowledging doesn't send anything to the sender. A sender's name is whatever their radio says it is, so confirm who it is by voice or message.
+- The station can only alarm on what it hears: it needs the channel key, or the message must be sent straight to the station radio.
+
+### Team status
+
+**Field work → Team status** shows each team member's latest check-in and when it arrived: I'm OK, At camp, Delayed, Heading back, Need help or SOS, with battery and position when the message carried them. Check-ins from people who are not in a team are listed below for a day.
+
+Pick a **check-in interval** for a team (15 minutes to 24 hours) to be warned when someone is overdue. The clock for each member starts when you set the interval or at their last check-in, whichever is later. An overdue member is marked on the board and raises an alert; the alert clears when they check in.
+
+### Go dark
+
+**Station → Go dark** (admins only) is one switch for when the station must stay quiet.
+
+- **Stops transmitting:** messages, field reports, fleet checks, clock sync, bulk settings, traces, route finding and radio sharing.
+- **Cuts every outgoing connection:** alerts, MQTT, Home Assistant, PostgreSQL, meshmayhem.org sharing, linked stations, the public map, map and elevation downloads, and update checks.
+- **Keeps working:** receiving, storing packets, and the dashboard on your own network.
+- It stays set through a restart or a power cut, until an admin presses **Go live**. A banner on every page says the station is dark.
+- **An SOS while dark** still raises the alarm on screen. It is not sent to Discord, ntfy or a webhook. If nobody has acknowledged it when you go live, it is sent then, marked as held back.
+- **What it can't stop:** things a radio's own firmware sends by itself, such as the acknowledgement of a direct message, or a Meshtastic radio passing on packets. For full radio silence, power the radio off.
+
 ## Batteries and clocks
 
 **My fleet** shows an outlook for every repeater's battery, worked out from its voltage history:

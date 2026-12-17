@@ -3,6 +3,8 @@ import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useApi, useConnected } from "./api";
 import { LookButton } from "./components/ThemePicker";
 import HealthBanner from "./components/HealthBanner";
+import DarkBanner from "./components/DarkBanner";
+import SosAlarm from "./components/SosAlarm";
 import NavIcon from "./components/NavIcon";
 import SetupWizard, { setupDone } from "./components/SetupWizard";
 import Login from "./pages/Login";
@@ -46,8 +48,9 @@ export default function App() {
   if (loc.pathname === "/survey") return me?.accounts_on && !me.user ? <Login publicMap={false} /> : <Survey />;
   if (!me) return <div className="empty" style={{ padding: 24 }}>Loading…</div>;
   if (me.accounts_on && !me.user) return <Login publicMap={me.public_map} />;
-  if (loc.pathname === "/kiosk") return <Suspense fallback={<PageLoading />}><Kiosk /></Suspense>;
-  return <Dashboard />;
+  // The SOS alarm sits above every signed-in page, the kiosk screen included.
+  if (loc.pathname === "/kiosk") return <><SosAlarm /><Suspense fallback={<PageLoading />}><Kiosk /></Suspense></>;
+  return <><SosAlarm /><Dashboard /></>;
 }
 
 function Dashboard() {
@@ -145,6 +148,7 @@ function Dashboard() {
         </div>
       </nav>
       <main className={full ? "main full" : "main"}>
+        <DarkBanner />
         <HealthBanner />
         <Suspense fallback={<PageLoading />}>
         <Routes>

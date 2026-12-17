@@ -177,6 +177,55 @@ class DemoNetwork:
                                              "uptime_s": int(20 * 86400 - (now - t))})
                 t += every_s
 
+    def sos_packet(self, sender: str = "Demo Hiker", all_clear: bool = False) -> bytes:
+        """A made-up SOS (or its all clear) on the Public channel, in the form the phone apps send."""
+        node = next(n for n in self.nodes if n["name"] == sender)
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.gmtime())
+        text = (f"[NOTORYX SOS] All clear | {stamp} UTC" if all_clear else
+                f"[NOTORYX SOS] Need help | {stamp} UTC | Pos {node['lat']:.5f},{node['lon']:.5f} | Battery 41%")
+        payload = encrypt_group_text(PUBLIC_CHANNEL_KEY, int(time.time()), sender, text)
+        return decoder.encode_packet(1, 0x05, self._path(1), payload)
+
+    def seed_field_status(self, station: Any) -> None:
+        """A made-up search team with check-ins of different ages, one of them overdue, and one old
+        SOS that was already acknowledged, so the status board and the alarm history have examples."""
+        store, em = station.store, station.emergency
+        if store.one("SELECT 1 x FROM checkins LIMIT 1") or store.one("SELECT 1 x FROM teams LIMIT 1"):
+            return
+        now = time.time()
+        by = {n["name"]: n for n in self.nodes}
+        team = station.field.add_team("Demo Search Team", "Made-up team for the demo")
+        crew = ["Demo Hiker", "Demo Truck", "Demo Base", "Demo Kitchen", "Demo Tower Crew"]
+        station.field.set_members(team["id"], [{"public_key": by[n]["key"].hex()} for n in crew])
+
+        def stamp(t: float) -> str:
+            return time.strftime("%Y-%m-%d %H:%M", time.gmtime(t))
+
+        def pos(name: str) -> str:
+            return f"Pos {by[name]['lat']:.5f},{by[name]['lon']:.5f}"
+
+        heard = [
+            ("Demo Base", f"[NOTORYX Check-in] At camp | {stamp(now - 600)} UTC | {pos('Demo Base')} | Battery 88%", 600),
+            ("Demo Truck", f"[NOTORYX Check-in] Heading back | {stamp(now - 1500)} UTC | {pos('Demo Truck')} | Battery 67%", 1500),
+            ("Demo Kitchen", f"[NOTORYX Check-in] Delayed | {stamp(now - 2700)} UTC | Battery 54%", 2700),
+            ("Demo Hiker", f"[NOTORYX Check-in] I'm OK | {stamp(now - 3 * 3600)} UTC | {pos('Demo Hiker')} | Battery 45%", 3 * 3600),
+            ("Demo Field Kit", "CHECK-IN: On my way. Leaving the trailhead now [fs:3c1d]", 1200),
+        ]
+        for sender, text, ago_s in heard:
+            em.on_text("Public", sender, text, now - ago_s)
+        store.x("INSERT INTO team_watch(team_id, minutes, since) VALUES (?,?,?)", (team["id"], 60, now - 6 * 3600))
+        # Yesterday's SOS, already dealt with.
+        old = now - 26 * 3600
+        alerts, em.alerts = em.alerts, None  # history only: nothing to raise or send
+        try:
+            em.on_text("Public", "Demo Tower Crew", f"[NOTORYX SOS] Need help | {stamp(old)} UTC | {pos('Demo Tower Crew')} | Battery 23%", old)
+            em.on_text("Public", "Demo Tower Crew", f"[NOTORYX SOS] All clear | {stamp(old + 1500)} UTC", old + 1500)
+            store.x("UPDATE sos_alarms SET acked_at = ?, acked_by = 'demo operator', ack_note = 'Reached by radio, walked out with the crew.'",
+                    (old + 240,))
+            em.on_text("Public", "Demo Tower Crew", f"[NOTORYX Check-in] I'm OK | {stamp(now - 5400)} UTC | Battery 71%", now - 5400)
+        finally:
+            em.alerts = alerts
+
     def linked_peers(self) -> list[dict[str, Any]]:
         """Two invented stations for the Linked stations page. The north one reaches Ridge Top, which this
         station can't, so the page shows a reading covered by another station."""
@@ -252,9 +301,19 @@ class DemoRadio:
     async def stop(self) -> None:
         pass
 
+    @staticmethod
+    def _live() -> None:
+        """Everything that would go on air refuses while the station is dark, as the real radio does."""
+        from . import godark
+        from .radio import RadioError
+
+        if godark.is_dark():
+            raise RadioError(godark.TX_MESSAGE)
+
     def _check(self, key: str) -> None:
         from .radio import RadioError
 
+        self._live()
         if key == self.net.repeaters[0]["key"].hex():
             raise RadioError("No status reply.")
 
@@ -286,6 +345,7 @@ class DemoRadio:
     async def trace(self, path: list[str], timeout: float = 20) -> dict[str, Any]:
         from .radio import RadioError
 
+        self._live()
         await asyncio.sleep(0.4)
         known = {n["key"][: len(path[0]) // 2].hex() for n in self.net.repeaters} if path else set()
         if not path or any(h not in known for h in path):
@@ -304,6 +364,7 @@ class DemoRadio:
                       key=lambda c: c["name"].lower())
 
     async def path_discovery(self, public_key: str, timeout: float = 30) -> dict[str, Any]:
+        self._live()
         await asyncio.sleep(0.5)
         from .radio import RadioError
 
@@ -313,6 +374,7 @@ class DemoRadio:
         return {"out_path": hops, "in_path": list(reversed(hops))}
 
     async def who_hears_me(self, wait: float = 10) -> list[dict[str, Any]]:
+        self._live()
         await asyncio.sleep(min(wait, 1))
         heard = self.net.repeaters[1:5]
         return sorted(({"key": n["key"].hex(), "node_type": 2, "snr_them": round(random.uniform(-8, 12), 2),
@@ -348,6 +410,7 @@ class DemoRadio:
     async def send_channel(self, key: bytes, text: str) -> int:
         from .radio import RadioError
 
+        self._live()
         idx = await self.find_slot(key)
         if idx is None:
             raise RadioError("That channel isn't on the station radio yet. Use Add to radio on the Channels page first.")

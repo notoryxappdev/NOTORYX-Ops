@@ -64,6 +64,7 @@ class Ingest:
         self.counts = {"ok": 0, "bad": 0}
         self.field = None  # set by the station: field reports and position tracks
         self.netshare = None  # set by the station: the opt-in network summary
+        self.emergency = None  # set by the station: SOS alarms and the status board
 
     def handle(
         self,
@@ -141,6 +142,11 @@ class Ingest:
                     self.field.on_message(message.channel, message.sender, message.text, now)
                 except Exception:  # noqa: BLE001 - a bad report must never stop packet intake
                     log.exception("couldn't read a field message")
+            if fresh and self.emergency:
+                try:
+                    self.emergency.on_text(message.channel, message.sender, message.text, now)
+                except Exception:  # noqa: BLE001 - nor may a bad check-in or SOS
+                    log.exception("couldn't read a check-in or SOS")
             if fresh:
                 relay_path = pkt.path
                 # One of this station's own messages coming back through a repeater?
@@ -159,6 +165,19 @@ class Ingest:
         else:
             self.hub.publish(event)
         return event
+
+    def handle_direct(self, pubkey_prefix: str, text: str, now: float | None = None) -> None:
+        """A direct message to the station radio. Kept only when it is an SOS or a check-in."""
+        if not self.emergency:
+            return
+        prefix = pubkey_prefix.lower()
+        try:
+            rows = self.store.q("SELECT public_key, name FROM nodes WHERE public_key LIKE ? LIMIT 2", (prefix + "%",))
+            node = rows[0] if len(rows) == 1 else None
+            self.emergency.on_text("direct", node["name"] if node else None, text, now or time.time(),
+                                   sender_key=node["public_key"] if node else prefix)
+        except Exception:  # noqa: BLE001 - never lose the radio link over one message
+            log.exception("couldn't read a direct message")
 
     def handle_telemetry(self, pubkey_pre: str, lpp: list, now: float | None = None) -> None:
         """Cache server-pushed sensor telemetry and broadcast a live event."""

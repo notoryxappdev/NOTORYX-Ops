@@ -77,7 +77,8 @@ class Bridge:
 
     @property
     def enabled(self) -> bool:
-        return bool(self.settings.get("bridge_enabled"))
+        # A dark station bridges nothing: both directions end in a transmission.
+        return bool(self.settings.get("bridge_enabled")) and not getattr(self.link, "is_dark", lambda: False)()
 
     def pairs(self) -> list[tuple[int, str]]:
         try:

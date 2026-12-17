@@ -13,7 +13,7 @@ import re
 import time
 from typing import Any
 
-from . import battery
+from . import battery, godark
 from .alerts import Alerts
 from .config import Config
 from .ingest import Hub
@@ -177,13 +177,15 @@ class Fleet:
         await asyncio.sleep(20)
         while True:
             try:
-                if self.radio.connected and not self.radio.shared and any(r["enabled"] and not r.get("watch_only") for r in self.store.repeaters()):
+                if not godark.is_dark() and self.radio.connected and not self.radio.shared and any(r["enabled"] and not r.get("watch_only") for r in self.store.repeaters()):
                     await self.poll_round()
                 self.alerts.evaluate()
                 await asyncio.to_thread(self.store.prune, self.cfg.packet_retention_days, self.cfg.fleet_history_days)
                 await asyncio.to_thread(self.store.maintain)
                 if getattr(self, "field", None):
                     self.field.prune(self.cfg.packet_retention_days)
+                if getattr(self, "emergency", None):
+                    self.emergency.prune(self.cfg.packet_retention_days)
             except Exception:  # noqa: BLE001
                 log.exception("fleet round failed")
             self.next_round = time.time() + self.cfg.poll_minutes * 60
@@ -202,6 +204,8 @@ class Fleet:
                 for n, rep in enumerate(reps):
                     if n:
                         await asyncio.sleep(self.cfg.stagger_seconds)
+                    if godark.is_dark():
+                        break  # went dark part way through a round: ask nothing more
                     await self.poll_one(rep)
                     self.alerts.evaluate()
                 self.last_round = time.time()
