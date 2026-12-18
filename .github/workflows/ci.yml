@@ -54,7 +54,9 @@ jobs:
       - run: npm run build
 
   mac-app:
-    runs-on: macos-15
+    # Intel runner: jobs for the Apple Silicon runners often wait 15 minutes and are cancelled
+    # without starting. The build makes both halves of the universal app on either kind.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
