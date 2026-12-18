@@ -1,6 +1,6 @@
 # NOTORYX Ops plan
 
-Status: 2026-12-17. Latest test build 0.1.39 (17 December 2026). Milestones 1-5 are built. Live packets, the map and hazard reports are checked on a real station with a MeshCore radio; see the README for what is and isn't checked on hardware. Changes per build are in [CHANGELOG.md](../CHANGELOG.md).
+Status: 2026-12-17. Latest test build 0.1.40 (17 December 2026). Milestones 1-5 are built. Live packets, the map and hazard reports are checked on a real station with a MeshCore radio; see the README for what is and isn't checked on hardware. Changes per build are in [CHANGELOG.md](../CHANGELOG.md).
 
 ## Parts
 
@@ -31,7 +31,7 @@ Status: 2026-12-17. Latest test build 0.1.39 (17 December 2026). Milestones 1-5 
 - **Admin passwords stay local.** Stored on the station or phone only, never sent to a cloud service.
 - **Bulk settings show a diff and ask before sending.**
 - **Clean-room.** Write our own code. Borrow ideas, never code, from other mesh dashboards, and never name them in this repo.
-- **Releases** are built by the GitHub "Release build" workflow and published to the public GitHub repository notoryxappdev/NOTORYX-Ops-Releases, which the station's update check reads (since 0.1.39; 0.1.29 to 0.1.38 read a GitLab project).
+- **Releases** are built by the GitHub "Release build" workflow and published to the public GitHub repository notoryxappdev/NOTORYX-Ops-Releases, which the station's update check reads (since 0.1.40; 0.1.29 to 0.1.38 read a GitLab project).
 
 ## Decisions
 
