@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { useState } from "react";
-import { ago, api, useApi } from "../api";
+import { ago, api, useApi, useLive } from "../api";
+import GoDarkCard from "../components/GoDarkCard";
 
 const STATE: Record<string, string> = { connected: "ok", connecting: "warn", disconnected: "bad", error: "bad", off: "plain" };
 
@@ -85,6 +86,7 @@ export default function Station() {
           <Link to="/settings"><button>Open Settings</button></Link>
         </div>
       </div>
+      <GoDarkCard />
       <LeavesStation />
     </>
   );
@@ -92,16 +94,21 @@ export default function Station() {
 
 /** Everything that can leave the station, from the same list the build's privacy check uses. */
 function LeavesStation() {
-  const { data } = useApi<{ flows: any[] }>("/api/privacy", 60000);
+  const { data, reload } = useApi<{ dark?: boolean; flows: any[] }>("/api/privacy", 60000);
+  useLive((e) => {
+    if (e.type === "dark") reload();
+  });
   if (!data) return null;
   const onRadio = data.flows.filter((f) => f.on && f.radio_data).length;
   return (
     <div className="card">
       <h2>What leaves this station</h2>
       <div className="small muted" style={{ marginBottom: 8 }}>
-        {onRadio === 0
-          ? "Nothing your radios hear leaves this station right now."
-          : `${onRadio} of these send something your radios heard. Each one is off until you turn it on.`}
+        {data.dark
+          ? "The station is dark: every one of these is cut until Go live."
+          : onRadio === 0
+            ? "Nothing your radios hear leaves this station right now."
+            : `${onRadio} of these send something your radios heard. Each one is off until you turn it on.`}
         {" "}Every build checks that no other code can reach the network.
       </div>
       <table className="small">
@@ -109,7 +116,7 @@ function LeavesStation() {
           {data.flows.map((f) => (
             <tr key={f.id}>
               <th style={{ whiteSpace: "nowrap" }}>
-                <span className={`pill ${f.on ? (f.radio_data ? "warn" : "plain") : "ok"}`}>{f.on ? "On" : "Off"}</span> {f.name}
+                <span className={`pill ${f.cut ? "ok" : f.on ? (f.radio_data ? "warn" : "plain") : "ok"}`}>{f.cut ? "Cut" : f.on ? "On" : "Off"}</span> {f.name}
               </th>
               <td>{f.sends}<div className="faint">{f.radio_data ? "Includes radio data · " : ""}{f.setting}</div></td>
             </tr>

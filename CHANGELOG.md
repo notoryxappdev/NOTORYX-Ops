@@ -3,6 +3,15 @@
 What changed in each NOTORYX Ops build. Test builds are published as `v<version>-test.<n>`.
 Written from the git history; versions with no notes were version bumps that shipped the changes above them.
 
+## Unreleased
+
+- **SOS alarm:** an SOS from the NOTORYX phone apps fills every open dashboard page, and the kiosk screen, with an alarm showing the sender, their position if there is one, and the time. It stays until an operator acknowledges it, and who acknowledged it and when is saved. Repeats from the same sender update the one alarm. It also goes to Discord, ntfy and the webhook at the highest priority. A Need help check-in raises the same alarm.
+- **Team status:** the Field work page lists each team member's latest check-in (I'm OK, At camp, Delayed, Heading back, Need help, SOS) and when it arrived. Set a check-in interval for a team to be warned, on the board and by an alert, when someone is overdue.
+- **Go dark:** an admin switch on the Station page stops the station transmitting and cuts every outgoing connection until Go live. It stays set through a restart, a banner shows on every page, and receiving keeps working. An SOS while dark still alarms on screen; it is sent to alert channels only after Go live, if nobody acknowledged it by then.
+- Direct messages to the station radio are now read for SOS and check-ins.
+- Demo mode has a made-up search team, check-ins and a **Send a demo SOS** button.
+- Not yet tested on real radios.
+
 ## 0.1.39 (17 December 2026)
 
 - Updates: the station now checks for updates on the **GitHub releases page** (notoryxappdev/NOTORYX-Ops-Releases). Downloads are still checked against the release's checksums. The Mac app's Help links point there too.

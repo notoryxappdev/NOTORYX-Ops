@@ -12,7 +12,7 @@ import time
 import urllib.request
 from typing import Any
 
-from . import battery
+from . import battery, godark
 from .config import Config
 from .ingest import Hub
 from .net import urlopen
@@ -55,6 +55,46 @@ class Alerts:
                 asyncio.get_running_loop().create_task(self.deliver(aid))
             except RuntimeError:
                 pass  # no event loop (tests, command line); the alert stays undelivered
+
+    # ---- SOS ---------------------------------------------------------------------------
+    # An SOS is raised whoever sent it (the ignore list doesn't apply), is sent at the highest
+    # priority, and stays open until an operator acknowledges the alarm on the dashboard.
+    @staticmethod
+    def _sos_subject(alarm_id: int) -> str:
+        return f"sos-{alarm_id}"
+
+    def sos_raise(self, alarm_id: int, message: str) -> None:
+        subject = self._sos_subject(alarm_id)
+        aid = self.store.raise_alert("sos", subject, "danger", message)
+        if aid:
+            self.hub.publish({"type": "alert", "id": aid, "kind": "sos", "subject": subject,
+                              "severity": "danger", "message": message})
+            self._later(self.deliver(aid))
+
+    def sos_update(self, alarm_id: int, message: str) -> None:
+        """More news on an open SOS (a first position, an all clear). Sent to the alert channels only."""
+        if godark.is_dark() or not channels(self.cfg):
+            return
+        body = {"event": "sos_update", "station": self.cfg.name, "subject": self._sos_subject(alarm_id),
+                "message": message, "created_at": time.time()}
+        self._later(asyncio.to_thread(send, self.cfg, message, "sos", body))
+
+    def sos_resolve(self, alarm_id: int) -> None:
+        self._clear("sos", self._sos_subject(alarm_id))
+
+    def deliver_held(self) -> int:
+        """After Go live: send every SOS that is still open and was held back while the station was dark."""
+        rows = self.store.q("SELECT id FROM alerts WHERE kind = 'sos' AND resolved_at IS NULL AND delivered = 0")
+        for r in rows:
+            self._later(self.deliver(r["id"], held=True))
+        return len(rows)
+
+    @staticmethod
+    def _later(coro) -> None:
+        try:
+            asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            coro.close()  # no event loop (tests, command line): nothing is sent
 
     def _clear(self, kind: str, subject: str) -> None:
         if self.store.resolve_alert(kind, subject):
@@ -201,19 +241,21 @@ class Alerts:
             self._clear(r["kind"], public_key)
         return len(rows)
 
-    async def deliver(self, alert_id: int) -> None:
+    async def deliver(self, alert_id: int, held: bool = False) -> None:
         a = self.store.one("SELECT * FROM alerts WHERE id = ?", (alert_id,))
-        if not a or not channels(self.cfg):
-            return
+        if not a or not channels(self.cfg) or godark.is_dark():
+            return  # a dark station sends nothing; the alert stays on the dashboard, marked not sent
+        message = a["message"] + (" (Held back while the station was dark.)" if held else "")
         body = {"event": "alert", "station": self.cfg.name, **{k: a[k] for k in
-                ("id", "kind", "subject", "severity", "message", "created_at")}}
-        sent = await asyncio.to_thread(send, self.cfg, a["message"], a["severity"], body)
+                ("id", "kind", "subject", "severity", "created_at")}, "message": message}
+        sent = await asyncio.to_thread(send, self.cfg, message, "sos" if a["kind"] == "sos" else a["severity"], body)
         if all(sent.values()):
             self.store.x("UPDATE alerts SET delivered = 1 WHERE id = ?", (alert_id,))
 
 
-ICONS = {"danger": "🔴", "warning": "🟠", "test": "✅"}  # Discord; anything else is 🔵
-NTFY_LOOK = {"danger": (4, "red_circle"), "warning": (3, "orange_circle"), "test": (3, "white_check_mark")}
+ICONS = {"sos": "🆘", "danger": "🔴", "warning": "🟠", "test": "✅"}  # Discord; anything else is 🔵
+NTFY_LOOK = {"sos": (5, "sos"), "danger": (4, "red_circle"), "warning": (3, "orange_circle"),
+             "test": (3, "white_check_mark")}
 
 
 def channels(cfg: Config) -> list[str]:
@@ -224,6 +266,8 @@ def channels(cfg: Config) -> list[str]:
 def send(cfg: Config, message: str, severity: str, body: dict[str, Any]) -> dict[str, bool]:
     """Send one alert to every channel that is set up. Returns whether each one took it."""
     out: dict[str, bool] = {}
+    if godark.is_dark():
+        return {name: False for name in channels(cfg)}
     if cfg.discord_webhook:
         icon = ICONS.get(severity, "🔵")
         out["discord"] = post_json(cfg.discord_webhook, {"content": f"{icon} {cfg.name}: {message}"}, None)

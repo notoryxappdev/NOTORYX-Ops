@@ -382,3 +382,53 @@ button.popup-pk:hover, button.popup-pk:focus-visible { background: var(--panel-2
 @media (max-width: 1100px) {
   .pkdetail { right: 12px; left: 12px; top: auto; bottom: 64px; width: auto; max-width: none; max-height: 55%; }
 }
+
+/* SOS alarm: covers every page until an operator acknowledges it */
+.sos-screen { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 16px;
+  background: color-mix(in srgb, var(--bad) 22%, #000 78%); overflow-y: auto; animation: sos-flash 1.6s ease-in-out infinite; }
+.sos-box { width: min(760px, 100%); max-height: 100%; overflow-y: auto; background: var(--panel); color: var(--text);
+  border: 3px solid var(--bad); border-radius: calc(var(--radius) + 4px); padding: 20px 22px; box-shadow: 0 0 0 6px color-mix(in srgb, var(--bad) 30%, transparent), 0 30px 80px rgba(0, 0, 0, 0.6); }
+.sos-title { margin: 0 0 12px; font-size: clamp(34px, 8vw, 64px); line-height: 1; font-weight: 800; letter-spacing: 0.06em; color: var(--bad); text-align: center; }
+.sos-alarm { border-top: 1px solid var(--line-strong); padding: 14px 0; }
+.sos-who { font-size: clamp(22px, 4.5vw, 34px); font-weight: 700; overflow-wrap: anywhere; }
+.sos-clear { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--ok); background: var(--ok-bg); color: var(--ok); border-radius: var(--radius); font-size: 14px; }
+.sos-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 12px 0; font-size: 16px; }
+.sos-facts dt { color: var(--text-2); }
+.sos-facts dd { margin: 0; overflow-wrap: anywhere; }
+.sos-pos { font-size: 18px; font-weight: 600; }
+.sos-faint { color: var(--text-2); font-size: 13px; }
+.sos-ack { display: flex; gap: 10px; flex-wrap: wrap; }
+.sos-ack input { flex: 1; min-width: 200px; }
+button.sos-btn { min-height: 48px; padding: 10px 26px; font-size: 18px; font-weight: 700; background: var(--bad); color: #140605; border-color: var(--bad); }
+button.sos-btn:hover:not(:disabled) { filter: brightness(1.1); }
+.sos-err { color: var(--bad); margin-top: 8px; }
+.sos-foot { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--line-strong); padding-top: 12px; font-size: 13px; color: var(--text-2); }
+.sos-foot > span:first-child { flex: 1; min-width: 240px; }
+.sos-foot-btns { display: flex; gap: 8px; }
+.sos-bar { position: fixed; left: 0; right: 0; top: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+  padding: 8px 12px; background: var(--bad); color: #140605; font-size: 14px; }
+.sos-bar button { background: #140605; color: #fff; border-color: #140605; }
+@keyframes sos-flash { 0%, 100% { background: color-mix(in srgb, var(--bad) 22%, #000 78%); } 50% { background: color-mix(in srgb, var(--bad) 42%, #000 58%); } }
+@media (prefers-reduced-motion: reduce) { .sos-screen { animation: none; } }
+
+/* Go dark: a banner that stays on every page while the station is dark */
+.dark-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; border-radius: var(--radius);
+  position: sticky; top: 0; z-index: 30; box-shadow: 0 6px 14px rgba(0, 0, 0, 0.45);
+  border: 2px solid var(--warn); color: var(--text);
+  background: repeating-linear-gradient(135deg, var(--warn-bg) 0 14px, color-mix(in srgb, var(--warn-bg) 60%, #000 40%) 14px 28px); }
+.main.full .dark-banner { margin: 10px 12px 0; position: relative; z-index: 6; }
+.kiosk > .dark-banner { margin: 0; border-radius: 0; border-width: 0 0 2px; }
+.dark-mark { width: 14px; height: 14px; border-radius: 50%; flex: none; background: #000; border: 2px solid var(--warn); }
+.dark-text { flex: 1; min-width: 200px; display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 13px; }
+.dark-text strong { font-size: 15px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--warn); }
+.dark-text span { color: var(--text); }
+button.dark-live { font-weight: 700; border-color: var(--warn); color: var(--warn); }
+.dark-hint { font-size: 12px; color: var(--text-2); }
+.dark-list { margin: 0 0 10px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: var(--text-2); }
+.dark-list strong { color: var(--text); }
+
+/* Team status board */
+.board-team { border-top: 1px solid var(--line); padding: 10px 0 4px; }
+table.board th[scope="row"] { font-weight: 600; white-space: nowrap; }
+table.board tr.board-urgent > * { background: var(--bad-bg); }
+table.board tr.board-late > * { background: var(--warn-bg); }

@@ -13,8 +13,10 @@ from .auth import Auth
 from .channels import parse_channel
 from .config import Config
 from .demo import DemoNetwork, DemoRadio
+from .emergency import Emergency
 from .field import Field
 from .fleet import Fleet
+from .godark import GoDark
 from .ingest import Hub, Ingest
 from .integrations import HomeAssistant, PostgresArchive
 from .maps import MapCache
@@ -33,6 +35,7 @@ class Station:
         self.cfg = cfg
         self.started_at = time.time()
         self.store = store or Store(cfg.db_path)
+        self.dark = GoDark(self.store)  # loaded before anything can transmit or connect out
         self.hub = Hub()
         self.channels = []
         for spec in cfg.channel_keys:
@@ -49,6 +52,9 @@ class Station:
         self.alerts = Alerts(cfg, self.store, self.hub)
         self.fleet = Fleet(cfg, self.store, self.radio, self.alerts, self.hub)
         self.fleet.field = self.field
+        self.emergency = Emergency(self.store, self.hub, self.alerts, self.field)
+        self.ingest.emergency = self.emergency
+        self.fleet.emergency = self.emergency
         self.planner = Planner(cfg, self.store, fetch=terrain_fetch)
         self.maps = MapCache(cfg.data_dir / "maps.sqlite", fetch=maps_fetch)
         self.auth = Auth(cfg, self.store)
@@ -84,17 +90,15 @@ class Station:
                 now = time.time()
                 self.field.on_message("Public", "Demo Truck", f"⚑ tree {CENTER[0] + 0.031:.5f},{CENTER[1] - 0.042:.5f} Across both lanes", now - 2400)
                 self.field.on_message("Public", "Demo Hiker", f"⚑ flood {CENTER[0] - 0.024:.5f},{CENTER[1] + 0.018:.5f} Water over the bridge road", now - 900)
+            self.demo.seed_field_status(self)
             self.demo.start()
         self.radio.start()
-        for m in self.mqtt:
-            m.start(loop)
         self.fleet.start()
-        self.ha.start()
-        self.pg.start()
-        self.stats_push.start()
-        self.linked.start()
+        if self.dark.active:
+            log.warning("the station is dark: not transmitting, and nothing connects out, until Go live")
+        else:
+            await self._connect_out()
         self._watch = asyncio.create_task(self._watch_radio(), name="radio-watch")
-        await self.share.start()
         for a in self.addons:
             try:
                 a.start()
@@ -111,11 +115,54 @@ class Station:
                 self.alerts.check_radio(self.radio)
             except Exception:  # noqa: BLE001
                 log.exception("radio check failed")
+            try:
+                self.emergency.check_overdue()
+            except Exception:  # noqa: BLE001
+                log.exception("overdue check failed")
             if ticks % 20 == 0:  # every 10 minutes keep the map cache under its size limit
                 try:
                     await asyncio.to_thread(self.maps.trim)
                 except Exception:  # noqa: BLE001
                     log.exception("map cache trim failed")
+
+    # ---- go dark --------------------------------------------------------------------
+    async def _connect_out(self) -> None:
+        """Start everything that connects out of the station. Never called while dark."""
+        loop = asyncio.get_running_loop()
+        for m in self.mqtt:
+            m.start(loop)
+        self.ha.start()
+        self.pg.start()
+        self.stats_push.start()
+        self.linked.start()
+        await self.share.start()
+
+    async def _cut_out(self) -> None:
+        """Close every connection out, and radio sharing. Safe to call twice."""
+        for m in self.mqtt:
+            try:
+                m.stop()
+            except Exception:  # noqa: BLE001 - one broker that won't close must not keep the rest open
+                log.exception("couldn't stop an MQTT feed")
+        self.mqtt = [MqttFeed(s, self.ingest) for s in self.cfg.mqtt]  # fresh, unconnected, for Go live
+        self.ha.stop()
+        self.pg.stop()
+        self.stats_push.stop()
+        self.linked.stop()
+        self.net_share.clear()
+        await self.share.stop()
+
+    async def set_dark(self, on: bool, by: str) -> dict:
+        """Go dark (stop transmitting, cut every connection out) or go live again. Saved across restarts."""
+        was = self.dark.active
+        self.dark.set(on, by)  # the flag first, so nothing new starts while connections close
+        if on and not was:
+            await self._cut_out()
+        elif was and not on:
+            await self._connect_out()
+            self.alerts.deliver_held()
+        self.hub.publish({"type": "dark", **self.dark.view()})
+        return self.dark.view()
 
     def _radio_key(self) -> tuple:
         c = self.cfg
@@ -174,6 +221,8 @@ class Station:
         if (self.cfg.share_enabled, self.cfg.share_port) != share_before:
             await self.share.stop()
             await self.share.start()
+        if self.dark.active:
+            await self._cut_out()  # settings changed while dark: whatever they restarted is closed again
         self.alerts.evaluate()
         return restart
 
@@ -223,5 +272,6 @@ class Station:
             "stats_push": self.stats_push.info(),
             "network_share": self.net_share.info(),
             "public_map": self.cfg.public_map,
+            "dark": self.dark.view(),
             "addons": [{"id": a.id, "name": a.name, "version": a.version, "license": a.license} for a in self.addons],
         }

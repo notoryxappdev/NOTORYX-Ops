@@ -27,6 +27,7 @@ from . import (
     contactwarn,
     decoder,
     doctor,
+    godark,
     integrations,
     linked,
     maps,
@@ -193,6 +194,18 @@ class PackIn(BaseModel):
     max_zoom: int = Field(default=13, ge=0, le=14)
 
 
+class DarkIn(BaseModel):
+    dark: bool
+
+
+class AckIn(BaseModel):
+    note: str = Field(default="", max_length=200)
+
+
+class WatchIn(BaseModel):
+    minutes: int = Field(ge=0, le=1440)
+
+
 class DecodeIn(BaseModel):
     raw: str = Field(max_length=1200)
 
@@ -219,6 +232,14 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
 
     def admin(request: Request) -> None:
         auth.require(request, "admin")
+
+    @app.middleware("http")
+    async def dark_gate(request: Request, call_next):
+        # While the station is dark, anything that would transmit or connect out is refused here with one
+        # clear answer. The radio link and the HTTP helper refuse as well, whatever this list misses.
+        if godark.is_dark() and godark.blocks(request.method, request.url.path):
+            return JSONResponse({"detail": godark.TX_MESSAGE, "dark": True}, status_code=409)
+        return await call_next(request)
 
     # Paths anyone may open even when accounts are on.
     open_paths = ("/api/auth/", "/api/public/")
@@ -360,7 +381,51 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
     @app.get("/api/privacy")
     def privacy_flows():
         """Everything that can leave this station, whether it's on, and where to turn it off."""
-        return {"flows": privacy.view(cfg)}
+        dark = st.dark.active
+        return {"dark": dark, "flows": [{**f, "cut": dark} for f in privacy.view(cfg)]}
+
+    # ---- go dark --------------------------------------------------------------
+    @app.get("/api/dark")
+    def dark_state():
+        """Whether the station is dark (not transmitting, nothing connecting out), since when and who set it."""
+        return st.dark.view()
+
+    @app.post("/api/dark", dependencies=[Depends(admin)])
+    async def dark_set(body: DarkIn, request: Request):
+        """Go dark or go live. Admins only. The choice is saved and survives a restart."""
+        return await st.set_dark(body.dark, who(request))
+
+    # ---- SOS alarms -----------------------------------------------------------
+    @app.get("/api/sos")
+    def sos_list(open: bool = False, hours: float = 72):
+        """SOS alarms, newest first. Unacknowledged ones are always included."""
+        return st.emergency.alarms(open, max(1, min(hours, 24 * 90)))
+
+    @app.post("/api/sos/{alarm_id}/ack", dependencies=[Depends(operator)])
+    def sos_ack(alarm_id: int, body: AckIn, request: Request):
+        """Acknowledge an alarm. Kept with who did it and when; the first acknowledgement stands."""
+        before = st.store.one("SELECT acked_by FROM sos_alarms WHERE id = ?", (alarm_id,))
+        if not before:
+            raise HTTPException(404, "No such alarm.")
+        if before["acked_by"] is not None:
+            raise HTTPException(409, f"{before['acked_by']} already acknowledged this alarm.")
+        return st.emergency.acknowledge(alarm_id, who(request), body.note)
+
+    @app.post("/api/sos/demo", dependencies=[Depends(operator)])
+    def sos_demo(all_clear: bool = False):
+        """Demo mode only: a made-up SOS (or its all clear) arrives on the Public channel."""
+        if not st.demo:
+            raise HTTPException(404, "This only works in demo mode.")
+        alarms = st.emergency.alarms(hours=1)
+        if all_clear:
+            sender = next((a["sender"] for a in alarms if a["all_clear_at"] is None), "Demo Hiker")
+        else:
+            # Someone whose last alarm is not still taking repeats quietly, so the alarm shows each time.
+            quiet = {a["sender"] for a in alarms if not a["open"] and a["all_clear_at"] is None}
+            sender = next((n for n in ("Demo Hiker", "Demo Truck", "Demo Kitchen", "Demo Base") if n not in quiet),
+                          "Demo Hiker")
+        st.demo.emit(st.demo.sos_packet(sender, all_clear=all_clear))
+        return {"ok": True, "sender": sender}
 
     @app.get("/api/station/radio")
     async def station_radio():
@@ -1010,11 +1075,25 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
         t = st.field.remove_team(tid)
         if not t:
             raise HTTPException(404, "No such team.")
+        st.store.x("DELETE FROM team_watch WHERE team_id = ?", (tid,))
         spec = f"{fieldmod.team_channel_name(t['name'])}={t['channel_key']}"
         if spec in cfg.channel_keys:
             await st.apply_settings({"channels": [c for c in cfg.channel_keys if c != spec]})
         st.store.audit("team_remove", {"team": t["name"]})
         return {"ok": True, "note": "The channel stays on any radio it was added to; remove it there if you no longer need it."}
+
+    @app.get("/api/field/status")
+    def field_status():
+        """The status board: each team member's latest check-in and who is overdue."""
+        return st.emergency.board()
+
+    @app.put("/api/field/teams/{tid}/checkin", dependencies=[Depends(operator)])
+    def field_team_checkin(tid: int, body: WatchIn):
+        """Set how often a team should check in (minutes); 0 turns the overdue warning off."""
+        w = st.emergency.set_watch(tid, body.minutes)
+        st.store.audit("team_checkin_interval", {"team": tid, "minutes": body.minutes})
+        st.emergency.check_overdue()
+        return w
 
     @app.get("/api/field/tracks")
     def field_tracks(hours: float = 12, team_id: int | None = None):

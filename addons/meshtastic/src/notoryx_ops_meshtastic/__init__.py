@@ -98,6 +98,7 @@ class MeshtasticAddon:
         self.store = self.station.store
         self.store.db.executescript(SCHEMA)
         self.link = MeshtasticLink(self.settings, on_text=self._on_text, iface_factory=iface_factory)
+        self.link.is_dark = self.is_dark
         self.bridge = Bridge(self.settings, self.station, self.link)
         self.jobs = Jobs()
         self.page_dir = str(Path(__file__).parent / "page")
@@ -105,12 +106,35 @@ class MeshtasticAddon:
 
         self.router = router(self)
 
+    def is_dark(self) -> bool:
+        """Whether the station is dark: this radio then sends nothing the station asks for."""
+        dark = getattr(self.station, "dark", None)
+        return bool(dark is not None and dark.active)
+
     def _on_text(self, packet: dict[str, Any]) -> None:
         try:
             self.keep_message(packet)
         except Exception:  # noqa: BLE001 - never lose the bridge over a storage problem
             log.exception("couldn't store a Meshtastic message")
+        try:
+            self.watch_for_sos(packet)
+        except Exception:  # noqa: BLE001 - nor over a check-in or SOS that can't be read
+            log.exception("couldn't read a Meshtastic check-in or SOS")
         self.bridge.on_meshtastic_text(packet)
+
+    def watch_for_sos(self, packet: dict[str, Any]) -> None:
+        """Hand every received text (channel or direct) to the station's SOS alarm and status board."""
+        emergency = getattr(self.station, "emergency", None)
+        text = ((packet.get("decoded") or {}).get("text") or "").strip()
+        if emergency is None or not text:
+            return
+        frm = packet.get("from")
+        node = (self.link.iface.nodesByNum or {}).get(frm, {}) if self.link.iface is not None and frm is not None else {}
+        user = node.get("user", {}) if isinstance(node, dict) else {}
+        node_id = packet.get("fromId") or (f"!{frm:08x}" if isinstance(frm, int) else None)
+        direct = packet.get("to") not in (None, 0xFFFFFFFF, "^all")
+        emergency.on_text("direct" if direct else f"Meshtastic channel {int(packet.get('channel') or 0)}",
+                          user.get("longName") or node_id, text, sender_key=node_id, network="meshtastic")
 
     def keep_message(self, packet: dict[str, Any]) -> None:
         """Store a received channel message (not direct messages) for the Channels page."""
@@ -156,6 +180,8 @@ class MeshtasticAddon:
     def admin(self):
         from .admin import RemoteAdmin
 
+        if self.is_dark():
+            raise RuntimeError("The station is dark, so it isn't transmitting. An admin can turn that off with Go live.")
         if not self.link.connected:
             raise RuntimeError("The station's Meshtastic radio isn't connected.")
         return RemoteAdmin(self.link.iface, timeout=float(self.settings.get("admin_timeout_s") or 45))

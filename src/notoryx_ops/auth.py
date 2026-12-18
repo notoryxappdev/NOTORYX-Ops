@@ -5,9 +5,15 @@ look, and changes need the admin token (or come from the station computer itself
 
 Once an admin account exists, every page and API needs a sign-in, except the public map
 (when it is turned on) and the sign-in itself. Roles:
-  viewer   - look at everything except settings secrets
-  operator - also change the fleet, alerts, ignore list, field reports and teams
-  admin    - also change settings and accounts, and stop the station
+  viewer   - look at everything except settings secrets, including SOS alarms, the status
+             board and whether the station is dark
+  operator - also change the fleet, alerts, ignore list, field reports and teams, acknowledge
+             an SOS alarm and set a team's check-in interval
+  admin    - also change settings and accounts, stop the station, and switch it between
+             dark and live
+
+Each endpoint names the role it needs: ENDPOINT_ROLES below lists the ones that are not
+plain "viewer" reads for SOS, the status board and go dark, and the tests hold the server to it.
 
 The admin token keeps working for scripts and counts as an admin.
 """
@@ -30,6 +36,17 @@ from .store import Store
 
 ROLES = ("viewer", "operator", "admin")
 RANK = {r: i for i, r in enumerate(ROLES)}
+
+# Role needed for the SOS, status board and go dark endpoints: (method, path as the server declares it).
+ENDPOINT_ROLES: dict[tuple[str, str], str] = {
+    ("GET", "/api/sos"): "viewer",
+    ("POST", "/api/sos/{alarm_id}/ack"): "operator",
+    ("POST", "/api/sos/demo"): "operator",
+    ("GET", "/api/field/status"): "viewer",
+    ("PUT", "/api/field/teams/{tid}/checkin"): "operator",
+    ("GET", "/api/dark"): "viewer",
+    ("POST", "/api/dark"): "admin",
+}
 COOKIE = "notoryx_ops_session"
 SESSION_DAYS = 30
 PBKDF2_ROUNDS = 390_000

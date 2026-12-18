@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useApi, useConnected, useLive } from "../api";
 import { batteryPercent } from "../battery";
 import LiveMap from "./LiveMap";
+import DarkBanner from "../components/DarkBanner";
 
 type Dim = "night" | "always" | "never";
 const DIM_KEY = "notoryx-ops-kiosk-dim";
@@ -92,6 +93,7 @@ export default function Kiosk() {
 
   return (
     <div className="kiosk">
+      <DarkBanner />
       <header className="kiosk-bar" aria-label="Station status">
         <strong className="ell">{info?.name || "NOTORYX Ops"}</strong>
         <span className="kiosk-stat">

@@ -19,7 +19,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from . import __version__, decoder
+from . import __version__, decoder, godark
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -102,7 +102,7 @@ class NetworkShare:
 
     @property
     def on(self) -> bool:
-        return bool(self.cfg.network_share_enabled)
+        return bool(self.cfg.network_share_enabled) and not godark.is_dark()  # dark: counts nothing, keeps nothing
 
     def info(self) -> dict[str, Any]:
         state = "off" if not self.on else "error" if self._failed else "ok" if self.last_sent else "waiting"
@@ -161,6 +161,7 @@ class NetworkShare:
         req = urllib.request.Request(
             URL, data=body, method="POST",
             headers={"Content-Type": "application/json", "User-Agent": f"notoryx-ops/{__version__}"})
+        godark.check_network()  # nothing leaves a dark station
         with urllib.request.urlopen(req, timeout=20, context=tls_context()) as resp:  # noqa: S310 (fixed https address)
             return resp.status
 

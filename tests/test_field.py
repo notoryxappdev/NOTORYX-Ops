@@ -102,7 +102,7 @@ def test_field_api_teams_and_surveys(tmp_path):
         comp = [n["public_key"] for n in nodes if n["node_type"] == "companion"][:2]
         assert c.put(f"/api/field/teams/{t['id']}/members", json={"members": [{"public_key": k} for k in comp]}).json()["ok"]
         teams = c.get("/api/field/teams").json()
-        assert len(teams[0]["members"]) == 2
+        assert len(next(x for x in teams if x["id"] == t["id"])["members"]) == 2   # demo mode seeds a team of its own
         assert isinstance(c.get(f"/api/field/tracks?team_id={t['id']}&hours=48").json(), list)
         # A message on the team channel is decrypted now that the station has its key.
         assert c.post("/api/field/reports", json={"kind": "ok", "lat": 44.2, "lon": -72.5, "channel": "team-north-crew"}).status_code == 200

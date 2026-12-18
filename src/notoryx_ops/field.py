@@ -207,6 +207,14 @@ class Field:
             return "position"
         return None
 
+    def add_position(self, sender: str, public_key: str | None, lat: float, lon: float, at: float) -> None:
+        """A position that came inside a check-in or an SOS joins the sender's track."""
+        if not _pos_ok(lat, lon):
+            return
+        self.store.ins("INSERT INTO positions(public_key, sender, at, lat, lon, source) VALUES (?,?,?,?,?,?)",
+                       (public_key or self._key_for_sender(sender), sender, at, lat, lon, "message"))
+        self._publish({"type": "position", "sender": sender})
+
     def _key_for_sender(self, sender: str) -> str | None:
         rows = self.store.q("SELECT public_key FROM nodes WHERE name = ?", (sender,))
         return rows[0]["public_key"] if len(rows) == 1 else None
