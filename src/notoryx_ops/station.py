@@ -12,7 +12,9 @@ from .alerts import Alerts
 from .auth import Auth
 from .channels import parse_channel
 from .config import Config
+from .corescope import CoreScopeFeed
 from .demo import DemoNetwork, DemoRadio
+from .dms import Messages
 from .emergency import Emergency
 from .field import Field
 from .fleet import Fleet
@@ -48,7 +50,10 @@ class Station:
         self.ingest.field = self.field
         self.demo = DemoNetwork(self.ingest) if cfg.demo else None
         self.radio = DemoRadio(self.demo) if self.demo else RadioLink(cfg, self.ingest)
+        self.dms = Messages(self.store, self.hub, self.ingest, lambda: self.radio)
+        self.radio.on_dm = self.dms.on_incoming
         self.mqtt = [MqttFeed(s, self.ingest) for s in cfg.mqtt]
+        self.corescope = self._corescope_feeds()
         self.alerts = Alerts(cfg, self.store, self.hub)
         self.fleet = Fleet(cfg, self.store, self.radio, self.alerts, self.hub)
         self.fleet.field = self.field
@@ -125,12 +130,25 @@ class Station:
                 except Exception:  # noqa: BLE001
                     log.exception("map cache trim failed")
 
+    def _corescope_feeds(self) -> list[CoreScopeFeed]:
+        if self.demo:
+            return []  # demo traffic only: a real network's packets would mix into the made-up one
+        feeds = []
+        for s in self.cfg.corescope:
+            try:
+                feeds.append(CoreScopeFeed(s, self.ingest))
+            except ValueError as exc:
+                log.warning("skipping CoreScope server %s: %s", s.name, exc)
+        return feeds
+
     # ---- go dark --------------------------------------------------------------------
     async def _connect_out(self) -> None:
         """Start everything that connects out of the station. Never called while dark."""
         loop = asyncio.get_running_loop()
         for m in self.mqtt:
             m.start(loop)
+        for c in self.corescope:
+            c.start(loop)
         self.ha.start()
         self.pg.start()
         self.stats_push.start()
@@ -145,6 +163,12 @@ class Station:
             except Exception:  # noqa: BLE001 - one broker that won't close must not keep the rest open
                 log.exception("couldn't stop an MQTT feed")
         self.mqtt = [MqttFeed(s, self.ingest) for s in self.cfg.mqtt]  # fresh, unconnected, for Go live
+        for c in self.corescope:
+            try:
+                c.stop()
+            except Exception:  # noqa: BLE001 - nor one CoreScope server
+                log.exception("couldn't stop a CoreScope feed")
+        self.corescope = self._corescope_feeds()
         self.ha.stop()
         self.pg.stop()
         self.stats_push.stop()
@@ -176,6 +200,7 @@ class Station:
         pg_before = (self.cfg.pg_enabled, self.cfg.pg_dsn)
         push_before = (self.cfg.stats_push_enabled, self.cfg.stats_push_url, self.cfg.stats_push_token)
         mqtt_before = [asdict(m) for m in self.cfg.mqtt]
+        corescope_before = [asdict(c) for c in self.cfg.corescope]
         share_before = (self.cfg.share_enabled, self.cfg.share_port)
         linked_before = (self.cfg.linked_enabled, self.cfg.linked_code, self.cfg.linked_url)
         restart = settings.apply_changes(self.cfg, data)
@@ -192,6 +217,7 @@ class Station:
         if not self.demo and self._radio_key() != radio_before:
             await self.radio.stop()
             self.radio = RadioLink(self.cfg, self.ingest)
+            self.radio.on_dm = self.dms.on_incoming
             self.fleet.radio = self.radio
             self.radio.start()
         if [asdict(m) for m in self.cfg.mqtt] != mqtt_before:
@@ -201,6 +227,13 @@ class Station:
             loop = asyncio.get_running_loop()
             for m in self.mqtt:
                 m.start(loop)
+        if [asdict(c) for c in self.cfg.corescope] != corescope_before:
+            for c in self.corescope:
+                c.stop()
+            self.corescope = self._corescope_feeds()
+            if not self.dark.active:
+                for c in self.corescope:
+                    c.start()
         ha_after = (self.cfg.ha_enabled, self.cfg.ha_host, self.cfg.ha_port, self.cfg.ha_username, self.cfg.ha_password,
                     self.cfg.ha_tls, self.cfg.ha_prefix)
         if ha_after != ha_before:
@@ -233,6 +266,8 @@ class Station:
         await self.radio.stop()
         for m in self.mqtt:
             m.stop()
+        for c in self.corescope:
+            c.stop()
         self.ha.stop()
         self.pg.stop()
         self.stats_push.stop()
@@ -260,6 +295,7 @@ class Station:
             "radio": {**self.radio.info(), "shared": self.radio.shared},
             "share": self.share.info(),
             "mqtt": [m.info() for m in self.mqtt],
+            "corescope": [c.info() for c in self.corescope],
             "fleet": self.fleet.info(),
             "channels": [{"name": c.name, "hash": c.hash} for c in self.channels],
             "decoded": self.ingest.counts,

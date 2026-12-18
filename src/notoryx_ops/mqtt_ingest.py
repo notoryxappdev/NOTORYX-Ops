@@ -118,7 +118,7 @@ class MqttFeed:
 
     def _handle(self, p: dict[str, Any]) -> None:
         self.ingest.handle(p["raw"], p["observer"], f"mqtt:{self.source.name}", p.get("snr"), p.get("rssi"),
-                           observer_key=p.get("observer_key"))
+                           observer_key=p.get("observer_key"), dedupe=True)
 
     def stop(self) -> None:
         if self.client:

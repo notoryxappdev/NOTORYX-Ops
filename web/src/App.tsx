@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
-import { useApi, useConnected } from "./api";
+import { useApi, useConnected, useLive } from "./api";
 import { LookButton } from "./components/ThemePicker";
 import HealthBanner from "./components/HealthBanner";
 import DarkBanner from "./components/DarkBanner";
@@ -18,6 +18,7 @@ const LiveMap = lazyPage(() => import("./pages/LiveMap"));
 const Packets = lazyPage(() => import("./pages/Packets"));
 const Nodes = lazyPage(() => import("./pages/Nodes"));
 const Channels = lazyPage(() => import("./pages/Channels"));
+const Messages = lazyPage(() => import("./pages/Messages"));
 const Fleet = lazyPage(() => import("./pages/Fleet"));
 const Linked = lazyPage(() => import("./pages/Linked"));
 const Observers = lazyPage(() => import("./pages/Observers"));
@@ -34,7 +35,7 @@ const Links = lazyPage(() => import("./pages/Links"));
 const Kiosk = lazyPage(() => import("./pages/Kiosk"));
 
 const NAV: [string, [string, string][]][] = [
-  ["Live", [["/", "Live map"], ["/packets", "Packets"], ["/nodes", "Nodes"], ["/channels", "Channels"]]],
+  ["Live", [["/", "Live map"], ["/packets", "Packets"], ["/nodes", "Nodes"], ["/channels", "Channels"], ["/messages", "Messages"]]],
   ["Network", [["/doctor", "Mesh Doctor"], ["/links", "Link map"], ["/observers", "Observers"], ["/coverage", "Coverage"], ["/analytics", "Analytics"], ["/reach", "Reach"], ["/field", "Field work"]]],
   ["Fleet", [["/fleet", "My fleet"], ["/linked", "Linked stations"], ["/alerts", "Alerts"]]],
   ["System", [["/station", "Station"], ["/kiosk", "Kiosk screen"], ["/settings", "Settings"]]],
@@ -57,6 +58,7 @@ function Dashboard() {
   const me = useMe();
   const live = useConnected();
   const { data: open } = useApi<any[]>("/api/alerts?open=true", 30000);
+  const unread = useUnreadDms();
   const { data: info } = useApi<any>("/api/station", 15000);
   const { data: addons } = useApi<any[]>("/api/addons");
   const { data: health } = useApi<any>("/api/station/radio", 120000);
@@ -95,6 +97,7 @@ function Dashboard() {
                 <NavIcon to={to} />
                 {label}
                 {to === "/alerts" && open && open.length > 0 && <span className="count pill warn">{open.length}</span>}
+                {to === "/messages" && unread > 0 && <span className="count pill warn" aria-label={`${unread} unread`}>{unread}</span>}
                 {to === "/settings" && updateText && <span className="count update-dot" role="img" aria-label="Update available" />}
               </NavLink>
             ))}
@@ -156,6 +159,7 @@ function Dashboard() {
           <Route path="/packets" element={<Packets />} />
           <Route path="/nodes" element={<Nodes />} />
           <Route path="/channels" element={<Channels />} />
+          <Route path="/messages" element={<Messages />} />
           <Route path="/fleet" element={<Fleet />} />
           <Route path="/linked" element={<Linked />} />
           <Route path="/observers" element={<Observers />} />
@@ -175,6 +179,19 @@ function Dashboard() {
       {wizard && <SetupWizard onClose={() => setWizard(false)} />}
     </div>
   );
+}
+
+/** Unread direct messages, kept current by live events. */
+function useUnreadDms(): number {
+  const { data } = useApi<any>("/api/dms", 60000);
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    setN(data?.unread || 0);
+  }, [data]);
+  useLive((ev) => {
+    if ((ev.type === "dm" || ev.type === "dm_read") && typeof ev.unread === "number") setN(ev.unread as number);
+  });
+  return n;
 }
 
 /** Shown for the moment a page's code is loading. Kept quiet so fast loads don't flash. */

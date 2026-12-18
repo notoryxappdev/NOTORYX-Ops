@@ -158,6 +158,7 @@ export default function Settings() {
       postgres: { enabled: s.postgres.enabled, dsn: pgDsn },
       alerts: { webhook_url: s.alerts.webhook_url, discord_webhook: discord, ntfy_url: ntfyUrl, ntfy_token: ntfyTok, webhook_secret: secret, radio_lost_minutes: s.alerts.radio_lost_minutes },
       mqtt: s.mqtt.map((m: any, i: number) => ({ ...m, password: mqttPw[i] === undefined ? null : mqttPw[i] })),
+      corescope: (s.corescope || []).map((c: any) => ({ name: c.name, url: c.url, seed_nodes: c.seed_nodes })),
     };
     api("/api/settings", { method: "PUT", body })
       .then((r) => {
@@ -306,6 +307,48 @@ export default function Settings() {
             <button type="button" onClick={() => set("mqtt", [...s.mqtt, { name: `Broker ${s.mqtt.length + 1}`, host: "", port: 1883, username: "", password_set: false, tls: false, topics: ["meshcore/+/+/packets"] }])}>
               Add a broker
             </button>
+          </div>
+        </div>
+
+        <div className="card">
+          <h2>CoreScope servers</h2>
+          <div className="small muted" style={{ marginBottom: 10 }}>
+            Network-wide packets from a public CoreScope server: its live feed, the packets missed while the station was off, and its node list.
+            Read only: nothing from the station radio is sent.
+          </div>
+          <div className="stack">
+            {(s.corescope || []).map((c: any, i: number) => {
+              const upd = (k: string, v: unknown) => set("corescope", s.corescope.map((x: any, j: number) => (j === i ? { ...x, [k]: v } : x)));
+              return (
+                <div key={i} className="subcard">
+                  <div className="formgrid">
+                    <Field label="Name"><input value={c.name} onChange={(e) => upd("name", e.target.value)} /></Field>
+                    <Field label="Address" hint="Like https://corescope.example.org">
+                      <input value={c.url} list="corescope-known" placeholder="https://corescope.example.org" onChange={(e) => upd("url", e.target.value)} />
+                    </Field>
+                  </div>
+                  <div className="row" style={{ justifyContent: "space-between" }}>
+                    <label className="row small"><input type="checkbox" checked={c.seed_nodes} onChange={(e) => upd("seed_nodes", e.target.checked)} /> Add its node list to the map</label>
+                    <button type="button" className="danger" onClick={() => set("corescope", s.corescope.filter((_: any, j: number) => j !== i))}>Remove server</button>
+                  </div>
+                </div>
+              );
+            })}
+            <datalist id="corescope-known">
+              {(s.corescope_known || []).map((k: any) => <option key={k.url} value={k.url}>{k.label}</option>)}
+            </datalist>
+            <div className="row">
+              <select aria-label="Known CoreScope servers" value="" onChange={(e) => {
+                const k = (s.corescope_known || []).find((x: any) => x.url === e.target.value);
+                if (k) set("corescope", [...(s.corescope || []), { name: k.label.split(" (")[0], url: k.url, seed_nodes: true }]);
+              }}>
+                <option value="">Add a known server…</option>
+                {(s.corescope_known || []).filter((k: any) => !(s.corescope || []).some((c: any) => c.url === k.url)).map((k: any) => <option key={k.url} value={k.url}>{k.label}</option>)}
+              </select>
+              <button type="button" onClick={() => set("corescope", [...(s.corescope || []), { name: `CoreScope ${(s.corescope || []).length + 1}`, url: "", seed_nodes: true }])}>
+                Add another address
+              </button>
+            </div>
           </div>
         </div>
       </div>

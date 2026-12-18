@@ -32,6 +32,9 @@ FLOWS: tuple[Flow, ...] = (
          True, ("alerts",), lambda c: bool(c.discord_webhook or c.ntfy_url or c.webhook_url), "Settings › Alerts"),
     Flow("mqtt_in", "MQTT observer feeds", "A sign-in to each broker you add. Packets only come in; nothing is published.",
          False, ("mqtt_ingest",), lambda c: bool(c.mqtt), "Settings › MQTT brokers"),
+    Flow("corescope_in", "CoreScope servers", "Reads each CoreScope server you add: its live feed, recent packets and "
+         "node list. Packets only come in; nothing from the station radio is sent.",
+         False, ("corescope",), lambda c: bool(c.corescope), "Settings › CoreScope servers"),
     Flow("homeassistant", "Home Assistant", "Station and fleet sensor values to your MQTT broker.",
          True, ("integrations",), lambda c: c.ha_enabled, "Settings › Home Assistant"),
     Flow("postgres", "PostgreSQL archive", "Copies of packets, messages, fleet history and alerts to your database.",

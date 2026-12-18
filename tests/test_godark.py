@@ -232,7 +232,7 @@ def test_every_network_module_goes_through_a_dark_check():
 
     import notoryx_ops
 
-    stopped_by_station = {"mqtt_ingest", "integrations", "share"}
+    stopped_by_station = {"mqtt_ingest", "integrations", "share", "corescope"}
     src = Path(notoryx_ops.__file__).parent
     for flow in privacy.FLOWS:
         for mod in flow.modules:
@@ -325,6 +325,7 @@ def test_dark_station_starts_without_connecting_out(tmp_path):
     ("POST", "/api/maps/packs"), ("GET", "/api/public/map"), ("GET", "/api/public/stats"),
     ("POST", "/api/addons/meshtastic/send"), ("GET", "/api/addons/meshtastic/nodes/5/metadata"),
     ("POST", "/api/addons/meshtastic/nodes/5/reboot"), ("POST", "/api/addons/meshtastic/install"),
+    ("POST", "/api/dms/" + "ab" * 32),
 ])
 def test_dark_gate_covers_every_way_out(method, path):
     assert godark.blocks(method, path)
@@ -334,6 +335,7 @@ def test_dark_gate_covers_every_way_out(method, path):
     ("GET", "/api/packets"), ("GET", "/api/nodes"), ("GET", "/api/messages"), ("GET", "/api/sos"),
     ("POST", "/api/sos/3/ack"), ("POST", "/api/dark"), ("GET", "/api/field/status"), ("PUT", "/api/settings"),
     ("POST", "/api/fleet"), ("GET", "/api/fleet"), ("GET", "/api/addons/meshtastic/messages"),
+    ("GET", "/api/dms"), ("GET", "/api/dms/" + "ab" * 32), ("POST", "/api/dms/" + "ab" * 32 + "/read"),
 ])
 def test_dark_gate_leaves_looking_and_local_changes_alone(method, path):
     assert not godark.blocks(method, path)
@@ -352,3 +354,32 @@ def test_only_an_admin_can_go_dark_or_live(tmp_path):
                 assert who.post("/api/dark", json={"dark": True}).status_code == want
         assert st.dark.active and st.dark.view()["by"] == "admin-user"
         assert TestClient(c.app).post("/api/dark", json={"dark": False}).status_code == 401
+
+
+def test_dark_keeps_corescope_off(tmp_path, monkeypatch):
+    import asyncio
+
+    from notoryx_ops import station as station_mod
+    from notoryx_ops.config import CoreScopeSource
+    from notoryx_ops.corescope import CoreScopeFeed
+
+    async def idle(self):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(CoreScopeFeed, "_run", idle)  # no network: only whether it was started matters
+    monkeypatch.setattr(station_mod.Station, "_corescope_feeds",
+                        lambda self: [CoreScopeFeed(s, self.ingest) for s in self.cfg.corescope])
+    godark._set(False)
+    cfg = cfg_for(tmp_path)
+    cfg.corescope = [CoreScopeSource("Test", "https://corescope.example.invalid", seed_nodes=False)]
+    with TestClient(create_app(cfg)) as c:
+        st = c.app.state.station
+        assert st.corescope and st.corescope[0]._task is not None
+        c.post("/api/dark", json={"dark": True})
+        assert all(f._task is None for f in st.corescope)
+        # Changing the CoreScope servers while dark must not connect.
+        c.put("/api/settings", json={"corescope": [{"name": "Other", "url": "https://other.example.invalid", "seed_nodes": False}]})
+        assert st.corescope and all(f._task is None for f in st.corescope)
+        c.post("/api/dark", json={"dark": False})
+        assert st.corescope[0]._task is not None
+    godark._set(False)

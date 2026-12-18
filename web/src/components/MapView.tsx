@@ -140,8 +140,19 @@ export function onGlobe(p: [number, number]): boolean {
   return Number.isFinite(lon) && Number.isFinite(lat) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
 }
 
+/** The points without far-off strays: with a big node list (a CoreScope server's, say) a few nodes with
+ *  wrong positions on other continents would otherwise zoom the map out to the whole world. */
+export function withoutStrays(pts: [number, number][]): [number, number][] {
+  if (pts.length < 20) return pts;
+  const mid = (xs: number[]) => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const c: [number, number] = [mid(pts.map((p) => p[0])), mid(pts.map((p) => p[1]))];
+  const d = (p: [number, number]) => Math.hypot((p[0] - c[0]) * Math.cos((c[1] * Math.PI) / 180), p[1] - c[1]);
+  const sorted = pts.slice().sort((a, b) => d(a) - d(b));
+  return sorted.slice(0, Math.ceil(sorted.length * 0.95));
+}
+
 export function fitTo(m: MlMap, all: [number, number][], padding: number | maplibregl.PaddingOptions = 60) {
-  const pts = all.filter(onGlobe);
+  const pts = withoutStrays(all.filter(onGlobe));
   if (!pts.length) return;
   const b = new maplibregl.LngLatBounds(pts[0], pts[0]);
   pts.forEach((p) => b.extend(p));

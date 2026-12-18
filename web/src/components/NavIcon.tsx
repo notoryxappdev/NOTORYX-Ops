@@ -4,6 +4,7 @@ const PATHS: Record<string, string> = {
   "/packets": "M4 6h16M4 12h16M4 18h10M18 16l3 2-3 2",
   "/nodes": "M12 5a2 2 0 1 0 0-.01M5 18a2 2 0 1 0 0-.01M19 18a2 2 0 1 0 0-.01M12 7v4M12 11l-6 5M12 11l6 5",
   "/channels": "M4 5h16v11H9l-5 4z",
+  "/messages": "M3 6h18v12H3zM3 7l9 6 9-6",
   "/doctor": "M3 12h4l2-5 4 10 2-5h6",
   "/links": "M6 7a2 2 0 1 0 0-.01M18 7a2 2 0 1 0 0-.01M12 18a2 2 0 1 0 0-.01M8 7h8M7 9l4 7M17 9l-4 7",
   "/observers": "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",

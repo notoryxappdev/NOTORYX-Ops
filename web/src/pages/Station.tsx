@@ -56,6 +56,19 @@ export default function Station() {
           ))}
         </div>
         <div className="card">
+          <h2>CoreScope servers</h2>
+          {(s.corescope || []).length === 0 && <div className="small muted">None. Add your area's CoreScope server in <Link to="/settings">Settings</Link> to see what the whole network hears.</div>}
+          {(s.corescope || []).map((c: any) => (
+            <div key={c.name} className="stack" style={{ marginBottom: 8 }}>
+              <div className="row"><strong>{c.name}</strong><span className={`pill ${STATE[c.state] || "plain"}`}>{c.state}</span></div>
+              <div className="small muted">
+                {c.url} · {c.messages} live · {c.backfilled} caught up · {c.duplicates} duplicates skipped{c.nodes_seeded ? ` · ${c.nodes_seeded} nodes added` : ""}
+              </div>
+              {c.error && <div className="err">{c.error}</div>}
+            </div>
+          ))}
+        </div>
+        <div className="card">
           <h2>Decoding</h2>
           <table>
             <tbody>

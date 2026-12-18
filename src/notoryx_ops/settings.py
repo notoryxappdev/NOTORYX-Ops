@@ -6,9 +6,11 @@ import json
 import os
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from .channels import parse_channel
-from .config import Config, MqttSource
+from .config import Config, CoreScopeSource, MqttSource
+from .corescope import KNOWN_SERVERS, normalize_url
 from .nodestate import STALE_CHOICES_HOURS
 
 TRANSPORTS = ("none", "serial", "ble", "tcp")
@@ -57,6 +59,8 @@ def public_view(cfg: Config) -> dict[str, Any]:
              "tls": m.tls, "topics": list(m.topics)}
             for m in cfg.mqtt
         ],
+        "corescope": [{"name": c.name, "url": c.url, "seed_nodes": c.seed_nodes} for c in cfg.corescope],
+        "corescope_known": [{"url": u, "label": label} for u, label in KNOWN_SERVERS],
         "share": {"enabled": cfg.share_enabled, "port": cfg.share_port},
         "linked": {"enabled": cfg.linked_enabled, "code_set": bool(cfg.linked_code), "relay_url": cfg.linked_url},
         "terrain": {k: getattr(cfg, a) for k, a in TERRAIN_FIELDS.items()},
@@ -295,6 +299,18 @@ def apply_changes(cfg: Config, data: dict[str, Any]) -> list[str]:
             raise ValueError("Each broker needs its own name.")
         new["mqtt"] = brokers
 
+    if "corescope" in data:
+        servers = []
+        for c in data["corescope"] or []:
+            url = normalize_url(_text(c.get("url"), "CoreScope address", 300, allow_empty=False))
+            name = _text(c.get("name") or urlsplit(url).netloc, "CoreScope name", 40, allow_empty=False)
+            servers.append(CoreScopeSource(name=name, url=url, seed_nodes=bool(c.get("seed_nodes", True))))
+        if len({c.name for c in servers}) != len(servers):
+            raise ValueError("Each CoreScope server needs its own name.")
+        if len({c.url for c in servers}) != len(servers):
+            raise ValueError("That CoreScope server is in the list twice.")
+        new["corescope"] = servers
+
     restart = [f for f in RESTART_FIELDS if f in new and new[f] != getattr(cfg, f)]
     for k, v in new.items():
         setattr(cfg, k, v)
@@ -428,6 +444,14 @@ def to_toml(cfg: Config) -> str:
             f"password = {_q(m.password)}",
             f"tls = {'true' if m.tls else 'false'}",
             f"topics = {_q(list(m.topics))}",
+        ]
+    for c in cfg.corescope:
+        lines += [
+            "",
+            "[[corescope]]",
+            f"name = {_q(c.name)}",
+            f"url = {_q(c.url)}",
+            f"seed_nodes = {'true' if c.seed_nodes else 'false'}",
         ]
     return "\n".join(lines) + "\n"
 

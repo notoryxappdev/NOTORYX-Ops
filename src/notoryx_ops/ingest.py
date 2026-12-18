@@ -13,6 +13,8 @@ from .store import Store
 
 log = logging.getLogger(__name__)
 
+DEDUPE_WINDOW_S = 3600  # how far back an observation counts as already stored
+
 
 class Hub:
     """Fan-out of live events to connected dashboards."""
@@ -65,6 +67,7 @@ class Ingest:
         self.field = None  # set by the station: field reports and position tracks
         self.netshare = None  # set by the station: the opt-in network summary
         self.emergency = None  # set by the station: SOS alarms and the status board
+        self.listeners: list = []  # called with every live packet event (e.g. to follow a sent message's echoes)
 
     def handle(
         self,
@@ -75,6 +78,8 @@ class Ingest:
         rssi: float | None = None,
         received_at: float | None = None,
         observer_key: str | None = None,
+        dedupe: bool = False,
+        live: bool = True,
     ) -> dict[str, Any] | None:
         now = received_at or time.time()
         try:
@@ -84,6 +89,10 @@ class Ingest:
             log.debug("skipping undecodable packet from %s: %s", observer, exc)
             return None
         self.counts["ok"] += 1
+        path = pkt.path if pkt.payload_type != "trace" else pkt.extra.get("trace_route", [])
+        if dedupe and self.store.seen_observation(pkt.packet_hash, observer, path, now - DEDUPE_WINDOW_S):
+            self.counts["dup"] = self.counts.get("dup", 0) + 1
+            return None  # the same observer's copy came in already, e.g. over MQTT
 
         repeat = self.store.seen_hash(pkt.packet_hash) > 0
         message = None
@@ -105,7 +114,7 @@ class Ingest:
             "ptype": pkt.payload_type,
             "hops": pkt.hops,
             "hash_size": pkt.hash_size,
-            "path": pkt.path if pkt.payload_type != "trace" else pkt.extra.get("trace_route", []),
+            "path": path,
             "snr": snr,
             "rssi": rssi,
             "raw": pkt.raw,
@@ -147,7 +156,7 @@ class Ingest:
                     self.emergency.on_text(message.channel, message.sender, message.text, now)
                 except Exception:  # noqa: BLE001 - nor may a bad check-in or SOS
                     log.exception("couldn't read a check-in or SOS")
-            if fresh:
+            if fresh and live:
                 relay_path = pkt.path
                 # One of this station's own messages coming back through a repeater?
                 sent_id = self.store.match_sent(message.channel, message.sender, message.text, pkt.packet_hash, now)
@@ -160,9 +169,15 @@ class Ingest:
         if pkt.advert:
             event["advert"] = {"name": pkt.advert.name, "node_type": pkt.advert.node_type,
                                "lat": pkt.advert.lat, "lon": pkt.advert.lon}
+        if live:
+            for fn in self.listeners:
+                try:
+                    fn(event)
+                except Exception:  # noqa: BLE001 - a listener must never stop packet intake
+                    log.exception("packet listener failed")
         if self.store.is_ignored(node_key):
             event["ignored"] = True  # stored, but kept off the live map and packet feed
-        else:
+        elif live:  # caught-up history is stored but not drawn as if it had just happened
             self.hub.publish(event)
         return event
 

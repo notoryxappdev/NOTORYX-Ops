@@ -193,7 +193,8 @@ class Alerts:
         """
         rows = self.store.q(
             "SELECT prefix, COUNT(*) AS n, GROUP_CONCAT(COALESCE(name, substr(public_key,1,8)), ', ') AS names"
-            f" FROM nodes WHERE node_type IN ('repeater','room') AND last_seen > ? AND {NODE_NOT_IGNORED}"
+            # adverts > 0: a node only known from a CoreScope node list hasn't been heard here yet
+            f" FROM nodes WHERE node_type IN ('repeater','room') AND last_seen > ? AND adverts > 0 AND {NODE_NOT_IGNORED}"
             " GROUP BY prefix",
             (now - 7 * 86400,),
         )

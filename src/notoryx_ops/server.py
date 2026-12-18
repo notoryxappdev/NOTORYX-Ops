@@ -55,7 +55,12 @@ from .station import Station
 from .store import PKT_NOT_IGNORED
 
 RESTART_CODE = 75  # exit code that asks whoever runs the station to start it again
+MAX_DM_TEXT = 150  # bytes; MeshCore fits 160 in one direct message
 MAX_CHANNEL_TEXT = 140  # bytes; the sender's name and ": " also go in the packet
+
+
+class DmIn(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
 
 
 class SendIn(BaseModel):
@@ -729,6 +734,62 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
                             "text": text, "received_at": now, "hops": None, "own": True, "pending": True})
         st.store.audit("channel_send", {"channel": ch.name, "length": len(text), "by": who(request)})
         return {"sent": True, "channel": ch.name, "at": now, "sent_id": sent_id}
+
+    # ---- direct messages -------------------------------------------------------
+    def dm_key(key: str) -> str:
+        if not re.fullmatch(r"[0-9a-fA-F]{12}|[0-9a-fA-F]{64}", key):
+            raise HTTPException(400, "That isn't a node's public key.")
+        return key.lower()
+
+    @app.get("/api/dms")
+    def dm_conversations():
+        return {"conversations": st.dms.conversations(), "unread": st.dms.unread(),
+                "radio": {"connected": bool(st.radio.connected), "shared": bool(st.radio.shared)}}
+
+    @app.get("/api/dms/{key}")
+    def dm_thread(key: str, limit: int = 300):
+        key = dm_key(key)
+        node = st.store.one("SELECT public_key, name, node_type, lat, lon, last_seen FROM nodes WHERE public_key = ?", (key,))
+        return {"contact_key": key, "node": node, "messages": st.dms.thread(key, limit)}
+
+    @app.post("/api/dms/{key}/read")
+    def dm_read(key: str):
+        return {"marked": st.dms.mark_read(dm_key(key)), "unread": st.dms.unread()}
+
+    dm_times: list[float] = []
+
+    @app.post("/api/dms/{key}", dependencies=[Depends(operator)])
+    async def dm_send(key: str, body: DmIn, request: Request):
+        """Send a direct message through the station radio. Delivery shows up live on /ws."""
+        key = dm_key(key)
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(400, "Type a message first.")
+        if len(text.encode()) > MAX_DM_TEXT:
+            raise HTTPException(400, f"That's too long for one MeshCore message. Keep it under {MAX_DM_TEXT} bytes.")
+        if not st.radio.connected:
+            raise HTTPException(503, "The station radio isn't connected.")
+        if st.radio.shared:
+            raise HTTPException(503, "An app is using the station radio through radio sharing right now.")
+        now = time.time()
+        dm_times[:] = [t for t in dm_times if now - t < 600]
+        if dm_times and now - dm_times[-1] < 2:
+            raise HTTPException(429, "Wait a moment between messages to save airtime.")
+        if len(dm_times) >= 30:
+            raise HTTPException(429, "That's 30 messages in 10 minutes. Wait a bit to save airtime.")
+        dm_times.append(now)
+        row = st.dms.send(key, text, who(request))
+        st.store.audit("dm_send", {"to": key[:12], "length": len(text), "by": who(request)})
+        return row
+
+    @app.get("/api/dms-contacts")
+    async def dm_contacts():
+        """Nodes the station radio can message: its own contact list (companions and rooms)."""
+        try:
+            rows = await st.radio.contacts()
+        except RadioError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return [r for r in rows if r.get("node_type") in ("companion", "room", None)]
 
     # ---- reach: trace, find a route, who can hear me ------------------------
     reach_times: list[float] = []

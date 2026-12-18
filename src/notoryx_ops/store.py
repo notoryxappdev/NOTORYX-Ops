@@ -12,7 +12,7 @@ from typing import Any
 
 from .decoder import valid_position
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 # How long a sent channel message waits to be matched with the copy a repeater passes back.
 SENT_MATCH_WINDOW_S = 600.0
 
@@ -23,6 +23,28 @@ NODE_NOT_IGNORED = "public_key NOT IN (SELECT public_key FROM ignored_nodes)"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS dms (
+  id INTEGER PRIMARY KEY,
+  contact_key TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at REAL NOT NULL,
+  sent_ts INTEGER,
+  state TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  flood INTEGER NOT NULL DEFAULT 0,
+  trip_ms INTEGER,
+  snr REAL,
+  hops INTEGER,
+  packet_hash TEXT,
+  relays TEXT NOT NULL DEFAULT '[]',
+  observers TEXT NOT NULL DEFAULT '[]',
+  read INTEGER NOT NULL DEFAULT 0,
+  sent_by TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS dms_contact ON dms(contact_key, at);
 
 CREATE TABLE IF NOT EXISTS packets (
   id INTEGER PRIMARY KEY,
@@ -215,6 +237,7 @@ class Store:
         1 -> 2: the ignored_nodes table, which the schema script above already created.
         2 -> 3: the node_telemetry table, which the schema script above already created.
         3 -> 4: nodes.clock_offset_s and repeaters.battery_type, added by _add_missing_columns.
+        4 -> 5: the dms table (direct messages), which the schema script above already created.
         """
         row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         have = int(row[0]) if row else 0
@@ -253,6 +276,14 @@ class Store:
         with self._lock:
             return self.db.execute(sql, args).lastrowid
 
+    def get_meta(self, key: str) -> str | None:
+        r = self.one("SELECT value FROM meta WHERE key = ?", (key,))
+        return r["value"] if r else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.x("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+               (key, value))
+
     def audit(self, action: str, detail: dict[str, Any]) -> None:
         self.x("INSERT INTO audit(at, action, detail) VALUES (?,?,?)", (time.time(), action, json.dumps(detail)))
 
@@ -267,6 +298,13 @@ class Store:
     def seen_hash(self, h: str) -> int:
         r = self.one("SELECT COUNT(*) AS n FROM packets WHERE hash = ?", (h,))
         return r["n"] if r else 0
+
+    def seen_observation(self, h: str, observer: str, path: list[str], since: float) -> bool:
+        """True when this observer's copy of the packet, on this path, is already stored (from any source)."""
+        return self.one(
+            "SELECT 1 AS x FROM packets WHERE hash = ? AND observer = ? AND path = ? AND received_at >= ? LIMIT 1",
+            (h, observer, json.dumps(path), since),
+        ) is not None
 
     def recent_packets(self, limit=200, before: float | None = None, ptype: str | None = None,
                        observer: str | None = None, since: float | None = None,
@@ -431,6 +469,28 @@ class Store:
             " clock_offset_s = COALESCE(?, clock_offset_s) WHERE public_key = ?",
             (name, node_type, lat, lon, now, now, advert_ts or 0, best, json.dumps(obs), clock_offset, key),
         )
+
+    def seed_node(self, key: str, name, node_type, lat, lon, seen: float) -> bool:
+        """A node from another server's list. Adds it when new (with no adverts of our own);
+        for a known node only fills in what's missing and moves "last seen" forward.
+        Returns True when the node was new."""
+        if not valid_position(lat, lon):
+            lat = lon = None
+        with self._lock:
+            added = self.db.execute(
+                "INSERT OR IGNORE INTO nodes(public_key, prefix, name, node_type, lat, lon, first_seen, last_seen, adverts)"
+                " VALUES (?,?,?,?,?,?,?,?,0)",
+                (key, key[:2], name, node_type, lat, lon, seen, seen),
+            ).rowcount > 0
+            if not added:
+                self.db.execute(
+                    "UPDATE nodes SET name = COALESCE(name, ?),"
+                    " node_type = CASE WHEN node_type IS NULL OR node_type = 'unknown' THEN ? ELSE node_type END,"
+                    " lat = CASE WHEN lat IS NULL THEN ? ELSE lat END, lon = CASE WHEN lat IS NULL THEN ? ELSE lon END,"
+                    " last_seen = MAX(last_seen, ?) WHERE public_key = ?",
+                    (name, node_type, lat, lon, seen, key),
+                )
+        return added
 
     def touch_prefix(self, prefix: str, now: float) -> None:
         """Mark a node as probably heard when only its hash shows up (as a sender or a hop).

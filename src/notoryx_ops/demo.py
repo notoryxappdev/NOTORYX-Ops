@@ -36,6 +36,7 @@ SPURS = {
     "Demo Barn": [("Demo Quarry", -0.19, 0.15), ("Demo River Bridge", -0.22, 0.04)],
 }
 COMPANIONS = ["Demo Hiker", "Demo Truck", "Demo Base", "Demo Kitchen", "Demo Tower Crew", "Demo Field Kit"]
+REPLIES = ["copy that", "got it, thanks", "on my way", "loud and clear 👍", "roger, standing by"]
 CHATTER = ["checking in", "anyone copy?", "testing from the trail", "signal is good here", "heading out",
            "repeater check", "weather looks clear", "back at base"]
 
@@ -417,6 +418,33 @@ class DemoRadio:
         payload = encrypt_group_text(key, int(time.time()), self.info()["name"], text)
         self.net.emit(decoder.encode_packet(1, 0x05, self.net._path(1), payload))
         return idx
+
+    # ---- direct messages: delivered after a short wait, with echoes the station can count --------
+    on_dm = None
+
+    async def send_dm(self, public_key: str, text: str, ts: int, progress) -> None:
+        from .radio import RadioError
+
+        node = next((n for n in self._contact_nodes() if n["key"].hex() == public_key.lower()), None)
+        if node is None:
+            raise RadioError("This node isn't in the radio's contacts yet. Wait for its advert, then try again.")
+        await asyncio.sleep(0.4)
+        progress("sent", attempts=1, flood=0)
+        me = _key("station")
+        payload = node["key"][:1] + me[:1] + hashlib.sha256(f"{ts}:{text}".encode()).digest()[:18]
+        for hops in (1, 2, 2):  # repeaters passing it on, heard by different observers
+            await asyncio.sleep(0.5)
+            self.net.emit(decoder.encode_packet(2, 0x02, self.net._path(hops), payload))
+        if node["type"] != 1 or node["name"] == "Demo Kitchen":  # repeaters don't chat; the kitchen is out of range
+            await asyncio.sleep(2)
+            progress("failed", error="No delivery receipt after three tries. They may be out of range or asleep.")
+            return
+        await asyncio.sleep(0.8)
+        progress("delivered", trip_ms=random.randint(900, 2600), error=None)
+        if self.on_dm is not None:
+            await asyncio.sleep(random.uniform(2, 5))
+            self.on_dm(node["key"].hex(), random.choice(REPLIES), int(time.time()),
+                       round(random.uniform(-6, 10) * 4) / 4, random.randint(0, 3))
 
     async def command(self, key: str, cmd: str, timeout: float = 15) -> str:
         self._check(key)

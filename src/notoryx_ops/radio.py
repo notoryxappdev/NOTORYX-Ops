@@ -39,6 +39,7 @@ class RadioLink:
         self.shared = False                      # an app is using the radio through the station
         self._tap = None                         # where a shared app gets the radio's frames
         self._stop = asyncio.Event()
+        self.on_dm = None                        # set by the station: called with each direct message received
 
     @property
     def enabled(self) -> bool:
@@ -104,6 +105,10 @@ class RadioLink:
                         self.ingest.handle(p["payload"], observer, "radio", p.get("snr"), p.get("rssi"),
                                            observer_key=self.self_info.get("public_key"))
 
+                async def on_contact_msg(event):
+                    if self.on_dm is not None:
+                        await self._dm_received(event.payload or {})
+
                 async def on_disconnect(_event):
                     self.state = "disconnected"
 
@@ -125,6 +130,7 @@ class RadioLink:
                 mc.subscribe(EventType.CONTACT_MSG_RECV, on_direct)
                 mc.subscribe(EventType.DISCONNECTED, on_disconnect)
                 mc.subscribe(EventType.TELEMETRY_RESPONSE, on_telemetry)
+                mc.subscribe(EventType.CONTACT_MSG_RECV, on_contact_msg)
                 await mc.ensure_contacts()
                 await mc.start_auto_message_fetching()
                 if self.connected_at is not None:
@@ -242,14 +248,14 @@ class RadioLink:
             raise RadioError("An app is using the station radio through radio sharing right now. Try again when it disconnects.")
         return self.mc
 
-    async def contact(self, public_key: str) -> dict[str, Any]:
+    async def contact(self, public_key: str, what: str = "repeater") -> dict[str, Any]:
         mc = self._require()
         c = mc.get_contact_by_key_prefix(public_key[:12])
         if c is None:
             await mc.ensure_contacts(follow=True)
             c = mc.get_contact_by_key_prefix(public_key[:12])
         if c is None:
-            raise RadioError("This repeater isn't in the radio's contacts yet. Wait for its advert, then try again.")
+            raise RadioError(f"This {what} isn't in the radio's contacts yet. Wait for its advert, then try again.")
         return c
 
     async def login(self, public_key: str, password: str) -> None:
@@ -300,6 +306,81 @@ class RadioLink:
         if ev is None:
             raise RadioError(f"No reply to '{cmd}'.")
         return (ev.payload or {}).get("text", "").strip()
+
+    # ---- direct messages ------------------------------------------------------
+    async def _dm_received(self, p: dict[str, Any]) -> None:
+        if self.shared:
+            return  # the app using the radio shows its own messages
+        prefix = str(p.get("pubkey_prefix") or "").lower()
+        text = p.get("text")
+        if not prefix or not isinstance(text, str) or not text:
+            return
+        c = self.mc.get_contact_by_key_prefix(prefix) if self.mc else None
+        if c is not None and c.get("type") == 2:
+            return  # a repeater answering an admin command: that is Fleet's, not a conversation
+        key = str((c or {}).get("public_key") or prefix).lower()
+        plen = p.get("path_len")
+        hops = None if plen is None or plen == 255 or plen < 0 else int(plen)
+        try:
+            self.on_dm(key, text, p.get("sender_timestamp"), p.get("SNR"), hops)
+        except Exception:  # noqa: BLE001
+            log.exception("couldn't store a direct message")
+
+    async def send_dm(self, public_key: str, text: str, ts: int, progress, max_attempts: int = 3,
+                      flood_after: int = 2) -> None:
+        """Send a direct message and wait for its ack, retrying like the MeshCore app does.
+
+        progress(state, **fields) is called with "sent" after each transmission and
+        "delivered" or "failed" at the end.
+        """
+        from meshcore import EventType
+
+        mc = self._require()
+        c = await self.contact(public_key, what="node")
+        codes: set[str] = set()
+        early: dict[str, dict] = {}
+        acked: asyncio.Future = asyncio.get_running_loop().create_future()
+
+        def on_ack(event):
+            code = (event.attributes or {}).get("code")
+            if code in codes and not acked.done():
+                acked.set_result(dict(event.payload or {}))
+            elif code:
+                early[code] = dict(event.payload or {})
+
+        sub = mc.dispatcher.subscribe(EventType.ACK, on_ack)
+        flood = False
+        try:
+            for attempt in range(max_attempts):
+                if acked.done():
+                    break
+                if attempt == flood_after and not flood:
+                    try:
+                        await mc.commands.reset_path(c)  # forget the stored route, so this try floods
+                    except Exception:  # noqa: BLE001
+                        pass
+                res = await mc.commands.send_msg(c, text, ts, attempt=attempt)
+                if res is None or res.type == EventType.ERROR:
+                    if attempt == max_attempts - 1:
+                        raise RadioError("The radio didn't send the message.")
+                    continue
+                flood = res.payload.get("type") == 1
+                code = res.payload["expected_ack"].hex()
+                codes.add(code)
+                if code in early and not acked.done():
+                    acked.set_result(early[code])
+                progress("sent", attempts=attempt + 1, flood=int(flood))
+                wait = min(max(res.payload.get("suggested_timeout", 6000) / 1000 * 1.2, 5), 40)
+                await asyncio.wait([acked], timeout=wait)
+        finally:
+            try:
+                sub.unsubscribe()
+            except Exception:  # noqa: BLE001
+                pass
+        if acked.done():
+            progress("delivered", trip_ms=acked.result().get("trip_time"), error=None)
+        else:
+            progress("failed", error="No delivery receipt after three tries. They may be out of range or asleep.")
 
     # ---- reach: trace, path discovery, who can hear me ---------------------
     async def contacts(self) -> list[dict[str, Any]]:

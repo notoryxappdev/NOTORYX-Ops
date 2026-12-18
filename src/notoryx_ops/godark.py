@@ -102,6 +102,7 @@ class GoDark:
 BLOCKED: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = tuple(
     (methods, re.compile(pattern)) for methods, pattern in (
         (("POST",), r"^/api/channels/send$"),
+        (("POST",), r"^/api/dms/[0-9a-fA-F]+$"),  # sending a direct message (not marking one read)
         (("POST",), r"^/api/reach/(trace|route|who-hears-me)$"),
         (("POST",), r"^/api/fleet/poll$"),
         (("POST",), r"^/api/fleet/\d+/clock-sync$"),

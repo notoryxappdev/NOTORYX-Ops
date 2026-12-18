@@ -173,7 +173,7 @@ def test_old_database_gains_the_new_columns(tmp_path):
     store = Store(p)
     assert "clock_offset_s" in {r["name"] for r in store.q("PRAGMA table_info(nodes)")}
     assert "battery_type" in {r["name"] for r in store.q("PRAGMA table_info(repeaters)")}
-    assert store.schema_version() == 4
+    assert store.schema_version() == 5
 
 
 def test_demo_fleet_shows_every_forecast_and_can_sync_a_clock(tmp_path):

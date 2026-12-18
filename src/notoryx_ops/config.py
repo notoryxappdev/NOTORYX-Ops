@@ -158,6 +158,13 @@ dsn = ""
 # password = ""
 # tls = false
 # topics = ["meshcore/+/+/packets"]
+
+# Add one block per CoreScope server to read network-wide packets from (read only:
+# nothing from the station radio is ever sent to it).
+# [[corescope]]
+# name = "Chicagoland Mesh"
+# url = "https://corescope.chicagolandmesh.org"
+# seed_nodes = true
 """
 
 
@@ -170,6 +177,13 @@ class MqttSource:
     password: str = ""
     tls: bool = False
     topics: list[str] = field(default_factory=lambda: ["meshcore/+/+/packets"])
+
+
+@dataclass
+class CoreScopeSource:
+    name: str
+    url: str
+    seed_nodes: bool = True   # add the server's node list, so the map is full from the first minute
 
 
 @dataclass
@@ -206,6 +220,7 @@ class Config:
     webhook_secret: str = ""
     radio_lost_minutes: float = 5
     mqtt: list[MqttSource] = field(default_factory=list)
+    corescope: list[CoreScopeSource] = field(default_factory=list)
     share_enabled: bool = False
     linked_enabled: bool = False
     linked_code: str = ""
@@ -318,6 +333,9 @@ def load(path: Path | None = None) -> Config:
         share_host=str(sh.get("host", "0.0.0.0")),
         share_port=int(sh.get("port", 5050)),
         mqtt=[MqttSource(**m) for m in raw.get("mqtt", [])],
+        corescope=[CoreScopeSource(name=str(c.get("name") or "CoreScope"), url=str(c.get("url") or ""),
+                                   seed_nodes=bool(c.get("seed_nodes", True)))
+                   for c in raw.get("corescope", []) if c.get("url")],
         terrain_source=str(tr.get("source", "glo90")),
         freq_mhz=float(tr.get("freq_mhz", Config.freq_mhz)),
         bandwidth_khz=float(tr.get("bandwidth_khz", Config.bandwidth_khz)),

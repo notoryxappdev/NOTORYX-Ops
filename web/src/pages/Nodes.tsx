@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Node, ago, fmt, useApi } from "../api";
 import { IgnoreButton, StaleTag } from "../components/NodeTags";
 import { MeshTabs, MeshtasticNodes, useMeshTab } from "../components/Meshtastic";
@@ -68,7 +69,12 @@ export default function Nodes() {
                 <td>{n.adverts}</td>
                 <td>{fmt(n.best_snr, 1)}</td>
                 <td className="small">{n.lat != null ? "known" : <span className="faint">none</span>}</td>
-                <td><IgnoreButton small publicKey={n.public_key} name={n.name} onChange={reload} /></td>
+                <td>
+                  {(n.node_type === "companion" || n.node_type === "room") && (
+                    <Link className="small" to={`/messages?to=${n.public_key}`} style={{ marginRight: 6 }}>Message</Link>
+                  )}
+                  <IgnoreButton small publicKey={n.public_key} name={n.name} onChange={reload} />
+                </td>
               </tr>
             ))}
           </tbody>
