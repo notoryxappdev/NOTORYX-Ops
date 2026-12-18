@@ -17,7 +17,7 @@ TRANSPORTS = ("none", "serial", "ble", "tcp")
 RESTART_FIELDS = ("host", "port")
 
 # Secret fields: never sent to the browser. On save, None keeps the value, "" clears it.
-SECRETS = ("admin_token", "discord_webhook", "webhook_secret", "metrics_token", "ha_password", "pg_dsn", "stats_push_token")
+SECRETS = ("admin_token", "discord_webhook", "ntfy_url", "ntfy_token", "webhook_secret", "metrics_token", "ha_password", "pg_dsn", "stats_push_token", "linked_code")
 
 
 # Settings page key -> Config attribute for the [terrain] block.
@@ -47,9 +47,11 @@ def public_view(cfg: Config) -> dict[str, Any]:
         "fleet": {
             "poll_minutes": cfg.poll_minutes, "stagger_seconds": cfg.stagger_seconds, "quiet_hours": cfg.quiet_hours,
             "low_battery_volts": cfg.low_battery_volts, "expected_firmware": cfg.expected_firmware,
+            "battery_warn_hours": cfg.battery_warn_hours, "clock_warn_minutes": cfg.clock_warn_minutes,
         },
         "alerts": {
             "discord_webhook_set": bool(cfg.discord_webhook), "webhook_url": cfg.webhook_url,
+            "ntfy_url_set": bool(cfg.ntfy_url), "ntfy_token_set": bool(cfg.ntfy_token),
             "webhook_secret_set": bool(cfg.webhook_secret), "radio_lost_minutes": cfg.radio_lost_minutes,
         },
         "mqtt": [
@@ -60,12 +62,13 @@ def public_view(cfg: Config) -> dict[str, Any]:
         "corescope": [{"name": c.name, "url": c.url, "seed_nodes": c.seed_nodes} for c in cfg.corescope],
         "corescope_known": [{"url": u, "label": label} for u, label in KNOWN_SERVERS],
         "share": {"enabled": cfg.share_enabled, "port": cfg.share_port},
+        "linked": {"enabled": cfg.linked_enabled, "code_set": bool(cfg.linked_code), "relay_url": cfg.linked_url},
         "terrain": {k: getattr(cfg, a) for k, a in TERRAIN_FIELDS.items()},
         "integrations": {
             "metrics_token_set": bool(cfg.metrics_token), "public_map": cfg.public_map, "public_title": cfg.public_title,
             "public_precision": cfg.public_precision, "public_show_companions": cfg.public_show_companions,
             "stats_push": cfg.stats_push_enabled, "stats_push_url": cfg.stats_push_url,
-            "stats_push_token_set": bool(cfg.stats_push_token),
+            "stats_push_token_set": bool(cfg.stats_push_token), "network_share": cfg.network_share_enabled,
         },
         "homeassistant": {
             "enabled": cfg.ha_enabled, "host": cfg.ha_host, "port": cfg.ha_port, "username": cfg.ha_username,
@@ -110,6 +113,18 @@ def _url(v: Any, name: str) -> str:
     s = _text(v, name, 500)
     if s and not re.match(r"^https?://[^\s]+$", s):
         raise ValueError(f"{name} must start with http:// or https://.")
+    return s
+
+
+def _ntfy_url(v: Any) -> str:
+    from .alerts import ntfy_parts
+
+    s = _url(v, "ntfy topic URL")
+    if s:
+        try:
+            ntfy_parts(s)
+        except ValueError as exc:
+            raise ValueError("The ntfy topic URL needs the topic at the end, like https://ntfy.sh/your-topic.") from exc
     return s
 
 
@@ -162,15 +177,35 @@ def apply_changes(cfg: Config, data: dict[str, Any]) -> list[str]:
         new["stagger_seconds"] = _int(fl.get("stagger_seconds", cfg.stagger_seconds), 5, 600, "Seconds between repeaters")
         new["quiet_hours"] = _num(fl.get("quiet_hours", cfg.quiet_hours), 0.5, 168, "Quiet after hours")
         new["low_battery_volts"] = _num(fl.get("low_battery_volts", cfg.low_battery_volts), 2.5, 5, "Low battery volts")
+        new["battery_warn_hours"] = _num(fl.get("battery_warn_hours", cfg.battery_warn_hours), 0, 720, "Battery warning hours")
+        new["clock_warn_minutes"] = _num(fl.get("clock_warn_minutes", cfg.clock_warn_minutes), 0, 1440, "Clock warning minutes")
         new["expected_firmware"] = _text(fl.get("expected_firmware", cfg.expected_firmware), "Expected firmware", 30)
     if al:
         if al.get("discord_webhook") is not None:
             new["discord_webhook"] = _url(al["discord_webhook"], "Discord webhook")
+        if al.get("ntfy_url") is not None:
+            new["ntfy_url"] = _ntfy_url(al["ntfy_url"])
+        if al.get("ntfy_token") is not None:
+            new["ntfy_token"] = _text(al["ntfy_token"], "ntfy access token", 200)
         new["webhook_url"] = _url(al.get("webhook_url", cfg.webhook_url), "Webhook URL")
         if al.get("webhook_secret") is not None:
             new["webhook_secret"] = _text(al["webhook_secret"], "Webhook secret", 200)
         if al.get("radio_lost_minutes") is not None:
             new["radio_lost_minutes"] = _num(al["radio_lost_minutes"], 0, 1440, "Radio lost after minutes")
+    ln = data.get("linked") or {}
+    if ln:
+        from . import linked
+
+        if ln.get("group_code") is not None:
+            new["linked_code"] = linked.clean_code(ln["group_code"]) if ln["group_code"] else ""
+        if "relay_url" in ln:
+            new["linked_url"] = _url(ln["relay_url"], "Relay address") or linked.DEFAULT_URL
+            if not new["linked_url"].startswith("https://"):
+                raise ValueError("The relay address must start with https://.")
+        if "enabled" in ln:
+            new["linked_enabled"] = bool(ln["enabled"])
+        if new.get("linked_enabled", cfg.linked_enabled) and not new.get("linked_code", cfg.linked_code):
+            raise ValueError("Linked stations needs a group code. Create a group or join one first.")
     sh = data.get("share") or {}
     if sh:
         if "enabled" in sh:
@@ -218,6 +253,7 @@ def apply_changes(cfg: Config, data: dict[str, Any]) -> list[str]:
             new["stats_push_token"] = stok
         if new["stats_push_enabled"] and not (new["stats_push_url"] and new.get("stats_push_token", cfg.stats_push_token)):
             raise ValueError("Enter the stats relay address and token before turning stats sharing on.")
+        new["network_share_enabled"] = bool(ig.get("network_share", cfg.network_share_enabled))
     ha = data.get("homeassistant") or {}
     if ha:
         new["ha_enabled"] = bool(ha.get("enabled", cfg.ha_enabled))
@@ -322,13 +358,22 @@ def to_toml(cfg: Config) -> str:
         f"stagger_seconds = {cfg.stagger_seconds}",
         f"quiet_hours = {float(cfg.quiet_hours)}",
         f"low_battery_volts = {float(cfg.low_battery_volts)}",
+        f"battery_warn_hours = {float(cfg.battery_warn_hours)}",
+        f"clock_warn_minutes = {float(cfg.clock_warn_minutes)}",
         f"expected_firmware = {_q(cfg.expected_firmware)}",
         "",
         "[alerts]",
         f"discord_webhook = {_q(cfg.discord_webhook)}",
+        f"ntfy_url = {_q(cfg.ntfy_url)}",
+        f"ntfy_token = {_q(cfg.ntfy_token)}",
         f"webhook_url = {_q(cfg.webhook_url)}",
         f"webhook_secret = {_q(cfg.webhook_secret)}",
         f"radio_lost_minutes = {float(cfg.radio_lost_minutes)}",
+        "",
+        "[linked]",
+        f"enabled = {str(bool(cfg.linked_enabled)).lower()}",
+        f"group_code = {_q(cfg.linked_code)}",
+        f"relay_url = {_q(cfg.linked_url)}",
         "",
         "[share]",
         f"enabled = {str(bool(cfg.share_enabled)).lower()}",
@@ -357,6 +402,7 @@ def to_toml(cfg: Config) -> str:
         f"stats_push = {'true' if cfg.stats_push_enabled else 'false'}",
         f"stats_push_url = {_q(cfg.stats_push_url)}",
         f"stats_push_token = {_q(cfg.stats_push_token)}",
+        f"network_share = {'true' if cfg.network_share_enabled else 'false'}",
         "",
         "[homeassistant]",
         f"enabled = {'true' if cfg.ha_enabled else 'false'}",

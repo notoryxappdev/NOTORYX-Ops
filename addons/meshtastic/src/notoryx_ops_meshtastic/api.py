@@ -175,8 +175,10 @@ def router(addon) -> APIRouter:
     @r.get("/channels")
     def channels(request: Request):
         need(request, "viewer")
-        counts = {row["channel"]: row["n"] for row in addon.store.q("SELECT channel, COUNT(*) n FROM mt_messages GROUP BY channel")}
-        return [{**c, "messages": counts.get(c["index"], 0)} for c in addon.link.channels()]
+        counts = {row["channel"]: row for row in addon.store.q(
+            "SELECT channel, COUNT(*) n, MAX(received_at) last FROM mt_messages GROUP BY channel")}
+        return [{**c, "messages": (counts.get(c["index"]) or {}).get("n", 0),
+                 "last": (counts.get(c["index"]) or {}).get("last")} for c in addon.link.channels()]
 
     @r.get("/messages")
     def messages(request: Request, channel: int = 0, limit: int = 200):

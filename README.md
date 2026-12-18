@@ -15,11 +15,14 @@ NOTORYX Ops runs on a Raspberry Pi, a Mac (as its own app window) or in Docker, 
 - **Direct messages:** chat with any node in the station radio's contacts from the Messages page. Each message shows sending, sent and delivered (with the round-trip time), retries up to three times with a flood on the last try, and lists the repeaters that passed it on and the observers that heard it.
 - **Packets, nodes and observers:** a packet feed with a decoder, a node list with type, prefix, last heard, best SNR and position, and the health of each observer.
 - **Channels and SARNEG:** messages on every channel the station has a key for. Enter your team's SARNEG code word (or paste the share text from the NOTORYX phone apps) and click any `[SARNEG]` message to read its numbers. The word stays in that browser and is never sent to the station. Ops decodes only; it doesn't send SARNEG. SARNEG is not encryption.
-- **Fleet:** logs in to the repeaters you own and tracks battery, noise floor, airtime, uptime, neighbours and firmware over time. Alerts go to Discord or a webhook when a repeater goes quiet, its battery is low or falling, its firmware is behind, or two repeaters share a prefix. Bulk settings show the current values before changing one setting on several repeaters.
+- **Fleet:** logs in to the repeaters you own and tracks battery, noise floor, airtime, uptime, neighbours and firmware over time. Alerts go to Discord, your phone (ntfy) or a webhook when a repeater goes quiet, its battery is low or falling, its firmware is behind, or two repeaters share a prefix. Bulk settings show the current values before changing one setting on several repeaters.
 - **Coverage and planning:** measured coverage hexes, plus coverage worked out from real elevation (Copernicus DEM), link profiles with line of sight, Fresnel zone and a link budget, a high-ground finder and relay planning that shows the area a new relay would add. Predictions can be calibrated against links the station has heard.
 - **Field work:** hazard reports (flooded road, fallen tree, power line down and more) sent and received as plain channel messages any MeshCore app can read, teams on their own private channels with position tracks, and an offline survey mode for phones that saves each spot and uploads it later. CSV and GPX survey imports.
+- **SOS alarm and team status:** an SOS from the NOTORYX phone apps fills every open dashboard page with an alarm showing who, where and when. It stays until an operator acknowledges it, and the acknowledgement is recorded with who and when. The Field work page lists each team member's latest check-in (I'm OK, At camp, Delayed, Heading back, Need help, SOS) and warns when someone is overdue.
+- **Go dark:** one admin switch stops the station transmitting and cuts every outgoing connection until you press Go live. It stays set through a restart, and receiving keeps working. See [SOS alarm, team status and Go dark](docs/USER_GUIDE.md#sos-alarm-team-status-and-go-dark).
 - **Analytics:** packet counts, a 7-day activity grid, packet types, busiest relays, most active nodes and a one-byte prefix clash check.
 - **Accounts and integrations:** optional sign-in with viewer, operator and admin roles (the admin token keeps working for scripts), GeoJSON and GPX exports, Prometheus metrics at `/metrics`, a read-only public map at `/public` with rounded positions (off by default), Home Assistant sensors over MQTT discovery, and a PostgreSQL archive (`pip install "notoryx-ops[postgres]"`).
+- **Sharing, only if you turn it on:** nothing the radio hears leaves the station by default, and the Station page lists every outgoing connection. Two switches add your station to public numbers: 7-day counts to a stats relay every 15 minutes, and a 5-minute summary to sentinel.meshmayhem.org (packets heard, best signal, most hops and short scrambled node IDs) for the "NOTORYX network" numbers on meshmayhem.org. Neither sends names, messages, keys or positions. See [What the station sends out](docs/USER_GUIDE.md#what-the-station-sends-out).
 - **Looks:** BLACKOUT (the default), Aurora, Ember, Nebula, Graphite and Sandstone. The map, node, route, signal and chart colours change with the look.
 - **Meshtastic add-on (optional, GPL-3.0):** remote admin of Meshtastic nodes over the air, settings templates with compliance checks, and a Meshtastic⇄MeshCore channel bridge. See [the add-on](addons/meshtastic/).
 
@@ -37,7 +40,7 @@ All screenshots are from demo mode with made-up nodes.
 
 ## Status
 
-Test builds. The latest is **0.1.9 test 10** (22 November 2026, the BLACKOUT look and icons) with the Meshtastic add-on 0.1.1, from [NOTORYX-Ops-Releases](https://github.com/TheLogsAreScreaming/NOTORYX-Ops-Releases/releases). SARNEG decoding arrived in 0.1.8 test 9.
+Test builds. The latest is **0.1.40 test 40** (17 December 2026) with the Meshtastic add-on 0.1.7, from [NOTORYX-Ops-Releases](https://github.com/notoryxappdev/NOTORYX-Ops-Releases/releases). Recent additions include: an **SOS alarm**, a **team status board** and a **Go dark** switch, a **packet trace** on the live map, **battery forecasts** and **clock checks** for repeaters, a **Linked stations** page, the **Mesh Doctor** (grades the mesh and finds single points of failure) with a link map, a **time machine** for the map, a smarter relay planner, quieter alerts and steadier fleet checks, a self-healing station with a Storage card, a first-run setup guide, an **Update available** notice in the sidebar, alerts to phones through **ntfy**, a Windows app, and the opt-in "Share with meshmayhem.org" switches. Earlier builds added the node telemetry chart, reachability labels, Who Relays Me, relay attribution, battery % on nodes, path trace, node clustering, region labels and the contact-key change warning.
 
 Checked on a real station with a MeshCore radio: live packets, the map, stale nodes, the ignore list, range rings, and hazard reports on a test channel. The Meshtastic add-on was checked with two Meshtastic radios: remote reads and writes, reboot, and the bridge both ways. Not checked on hardware yet: teams on the radio, add-on template apply, and the fleet tools on real repeaters. See [docs/USER_GUIDE.md](docs/USER_GUIDE.md) and [docs/PLAN.md](docs/PLAN.md).
 
@@ -69,6 +72,11 @@ Demo mode fills the dashboard with made-up traffic and a pretend fleet. Nothing 
 | `addons/meshtastic/` | Meshtastic add-on (GPL-3.0, its own package) |
 | `src/notoryx_ops/auth.py` | Accounts, roles and sign-in sessions |
 | `src/notoryx_ops/integrations.py` | Exports, metrics, public map, Home Assistant, PostgreSQL |
+| `src/notoryx_ops/netstats.py` | Opt-in 7-day counts for a stats relay |
+| `src/notoryx_ops/battery.py` | Battery charge curves, time-left forecasts and clock offsets |
+| `src/notoryx_ops/linked.py` | Opt-in linked stations: encrypted fleet health shared by group code |
+| `src/notoryx_ops/netshare.py` | Opt-in 5-minute summary of what the station radio hears |
+| `src/notoryx_ops/privacy.py` | The list of everything that can leave the station (checked on every build) |
 | `src/notoryx_ops/server.py` | Web API and live updates |
 | `web/` | Dashboard (React, MapLibre, uPlot) |
 | `web/src/themes.ts` | The looks (BLACKOUT is the default) |

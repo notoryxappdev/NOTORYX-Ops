@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Packet, TYPE_LABEL, TYPE_PILL, api, clock, useApi, useLive } from "../api";
 import { IgnoreButton } from "../components/NodeTags";
 
@@ -129,11 +130,17 @@ export default function Packets() {
   const [observer, setObserver] = useState("");
   const [rows, setRows] = useState<Packet[]>([]);
   const [paused, setPaused] = useState(false);
-  const [sel, setSel] = useState<string | null>(null);
+  // ?hash=… (the Live map links here with it) lists only the copies of that packet and opens its detail.
+  const [params, setParams] = useSearchParams();
+  const hash = (params.get("hash") || "").trim().toLowerCase().replace(/[^0-9a-f]/g, "");
+  const [sel, setSel] = useState<string | null>(hash || null);
+  useEffect(() => {
+    if (hash) setSel(hash);
+  }, [hash]);
   const [err, setErr] = useState<string | null>(null);
   const { data: observers } = useApi<any[]>("/api/observers");
 
-  const qs = new URLSearchParams({ limit: "200", ...(type && { type }), ...(observer && { observer }) }).toString();
+  const qs = new URLSearchParams({ limit: "200", ...(type && { type }), ...(observer && { observer }), ...(hash && { hash }) }).toString();
   useEffect(() => {
     api<Packet[]>(`/api/packets?${qs}`).then((r) => (setRows(r), setErr(null))).catch((e) => setErr(e.message));
   }, [qs]);
@@ -141,7 +148,7 @@ export default function Packets() {
   useLive((ev) => {
     if (ev.type !== "packet" || paused) return;
     const p = ev as unknown as Packet;
-    if ((type && p.ptype !== type) || (observer && p.observer !== observer)) return;
+    if ((type && p.ptype !== type) || (observer && p.observer !== observer) || (hash && p.hash !== hash)) return;
     setRows((r) => [p, ...r].slice(0, 500));
   });
 
@@ -170,6 +177,13 @@ export default function Packets() {
         <button onClick={() => setPaused((p) => !p)} aria-pressed={paused}>{paused ? "Resume" : "Pause"}</button>
       </div>
       {err && <div className="err">{err}</div>}
+      {hash && (
+        <div className="note row" role="status" style={{ marginBottom: 10 }}>
+          <span>Showing only the copies of packet <span className="mono seltext">{hash}</span>.</span>
+          <span style={{ flex: 1 }} />
+          <button type="button" className="small-btn" onClick={() => setParams({})}>Show all packets</button>
+        </div>
+      )}
       <div className="card tablewrap" style={{ padding: 0 }}>
         <table>
           <thead>
@@ -195,7 +209,7 @@ export default function Packets() {
             ))}
           </tbody>
         </table>
-        {rows.length === 0 && <div className="empty" style={{ padding: 16 }}>No packets yet.</div>}
+        {rows.length === 0 && <div className="empty" style={{ padding: 16 }}>{hash ? "No stored packet has that hash. It may be older than the station keeps." : "No packets yet."}</div>}
       </div>
       {rows.length >= 200 && <button onClick={older}>Load older</button>}
       <div style={{ height: 14 }} />

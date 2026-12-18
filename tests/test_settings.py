@@ -1,3 +1,4 @@
+import os
 import sys
 
 import pytest
@@ -36,7 +37,8 @@ def test_round_trip_through_file(tmp_path):
     assert again.discord_webhook.startswith("https://")
     assert again.mqtt[0].password == "pw" and again.mqtt[0].topics == ["meshcore/#"]
     assert again.data_dir == cfg.data_dir
-    assert oct(cfg.path.stat().st_mode)[-3:] == "600"
+    if os.name != "nt":  # Windows has no owner-only mode bits; the user profile's ACLs guard the file
+        assert oct(cfg.path.stat().st_mode)[-3:] == "600"
 
 
 def test_secrets_never_in_public_view(tmp_path):

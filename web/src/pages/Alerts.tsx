@@ -6,9 +6,15 @@ const KIND: Record<string, string> = {
   quiet: "Quiet",
   low_battery: "Low battery",
   battery_falling: "Battery falling",
+  battery_dying: "Battery running out",
+  not_recharging: "Not recharging",
+  clock_off: "Clock is off",
   firmware: "Firmware behind",
   prefix_clash: "Prefix clash",
   observer_quiet: "Observer quiet",
+  radio_lost: "Radio lost",
+  sos: "SOS",
+  overdue: "Check-in overdue",
 };
 
 export default function Alerts() {
@@ -35,6 +41,7 @@ export default function Alerts() {
       <div className="note" style={{ marginBottom: 14 }}>
         New alerts go to Discord or your webhook when one is set in the station settings
         {info ? ` (${info.config_path})` : ""}. Alerts clear on their own once the problem is gone.
+        {info?.dark?.dark ? " The station is dark, so nothing is sent until Go live." : ""}
       </div>
       {error && <div className="err">{error}</div>}
       <div className="card tablewrap" style={{ padding: 0 }}>

@@ -33,7 +33,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
-from . import __version__
+from . import __version__, godark
 from .config import CoreScopeSource
 from .ingest import Ingest
 from .net import tls_context, urlopen
@@ -284,6 +284,9 @@ class CoreScopeFeed:
 
         delay = 2.0
         while True:
+            if godark.is_dark():  # the station stops this feed when it goes dark; never reconnect meanwhile
+                self.state, self.error = "stopped", godark.TX_MESSAGE
+                return
             self.state = "connecting"
             try:
                 connect = self._connect or (lambda: websockets.connect(

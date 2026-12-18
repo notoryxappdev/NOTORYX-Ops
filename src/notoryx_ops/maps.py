@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -334,7 +335,11 @@ class MapCache:
             raise KeyError(pid)
         p = p[0]
         dest.unlink(missing_ok=True)
-        out = sqlite3.connect(dest)
+        with closing(sqlite3.connect(dest)) as out:
+            self._write_mbtiles(out, p, pid)
+        return dest
+
+    def _write_mbtiles(self, out: sqlite3.Connection, p: sqlite3.Row, pid: int) -> None:
         out.executescript("CREATE TABLE metadata (name TEXT, value TEXT);"
                           "CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);"
                           "CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_column, tile_row);")
@@ -348,38 +353,41 @@ class MapCache:
         out.executemany("INSERT OR IGNORE INTO tiles VALUES (?, ?, ?, ?)",
                         [(r["z"], r["x"], (2 ** r["z"] - 1) - r["y"], r["data"]) for r in rows])
         out.commit()
-        out.close()
-        return dest
 
     def import_mbtiles(self, src: Path, name: str | None = None) -> dict[str, Any]:
-        """Add an MBTiles file of OpenMapTiles vector tiles as a pinned pack."""
+        """Add an MBTiles file of OpenMapTiles vector tiles as a pinned pack.
+
+        The file is always closed before this returns, also on errors: Windows can't delete or move
+        a file that is still open, and the upload is deleted straight after."""
         try:
             inp = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
-            meta = dict(inp.execute("SELECT name, value FROM metadata").fetchall())
         except sqlite3.DatabaseError as exc:
             raise ValueError("That isn't an MBTiles file.") from exc
-        if (meta.get("format") or "pbf") != "pbf":
-            inp.close()
-            raise ValueError("Only vector map packs (pbf) work here.")
-        sources = self.vector_sources() or ["openmaptiles"]
-        source = sources[0]
-        try:
-            bounds = [float(v) for v in (meta.get("bounds") or "-180,-85,180,85").split(",")]
-            bbox = check_bbox(bounds)
-        except ValueError:
-            bbox = [-180.0, -85.0, 180.0, 85.0]
-        zs = inp.execute("SELECT MIN(zoom_level), MAX(zoom_level) FROM tiles").fetchone()
-        pid = self._x("INSERT INTO packs (name, bbox, min_zoom, max_zoom, state, created) VALUES (?, ?, ?, ?, 'ready', ?)",
-                      ((name or meta.get("name") or src.stem)[:60], json.dumps(bbox), zs[0] or 0, zs[1] or 0, time.time()))
-        n = 0
-        now = time.time()
-        for z, x, row, data in inp.execute("SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles"):
-            y = (2 ** z - 1) - row
-            self._x("INSERT OR REPLACE INTO tiles (source, z, x, y, data, used, pinned) VALUES (?, ?, ?, ?, ?, ?, 1)",
-                    (source, z, x, y, data, now))
-            self._x("INSERT OR IGNORE INTO pack_tiles (pack, source, z, x, y) VALUES (?, ?, ?, ?, ?)", (pid, source, z, x, y))
-            n += 1
-        inp.close()
+        with closing(inp):
+            try:
+                meta = dict(inp.execute("SELECT name, value FROM metadata").fetchall())
+            except sqlite3.DatabaseError as exc:
+                raise ValueError("That isn't an MBTiles file.") from exc
+            if (meta.get("format") or "pbf") != "pbf":
+                raise ValueError("Only vector map packs (pbf) work here.")
+            sources = self.vector_sources() or ["openmaptiles"]
+            source = sources[0]
+            try:
+                bounds = [float(v) for v in (meta.get("bounds") or "-180,-85,180,85").split(",")]
+                bbox = check_bbox(bounds)
+            except ValueError:
+                bbox = [-180.0, -85.0, 180.0, 85.0]
+            zs = inp.execute("SELECT MIN(zoom_level), MAX(zoom_level) FROM tiles").fetchone()
+            pid = self._x("INSERT INTO packs (name, bbox, min_zoom, max_zoom, state, created) VALUES (?, ?, ?, ?, 'ready', ?)",
+                          ((name or meta.get("name") or src.stem)[:60], json.dumps(bbox), zs[0] or 0, zs[1] or 0, time.time()))
+            n = 0
+            now = time.time()
+            for z, x, row, data in inp.execute("SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles"):
+                y = (2 ** z - 1) - row
+                self._x("INSERT OR REPLACE INTO tiles (source, z, x, y, data, used, pinned) VALUES (?, ?, ?, ?, ?, ?, 1)",
+                        (source, z, x, y, data, now))
+                self._x("INSERT OR IGNORE INTO pack_tiles (pack, source, z, x, y) VALUES (?, ?, ?, ?, ?)", (pid, source, z, x, y))
+                n += 1
         self._x("UPDATE packs SET tiles = ? WHERE id = ?", (n, pid))
         return {"id": pid, "tiles": n}
 

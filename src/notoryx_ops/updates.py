@@ -1,23 +1,21 @@
 """Checks for newer NOTORYX Ops versions and add-ons, and fetches them with checksums.
 
-Everything comes from the public NOTORYX-Ops-Releases repository on GitHub. Releases are
-listed from its public releases feed (releases.atom) rather than the GitHub API, which only
-allows 60 unauthenticated calls an hour per network. Each release carries a SHA256SUMS
-file: it names the release's files, and every download is checked against it before use.
+Everything comes from the public NOTORYX-Ops-Releases repository on GitHub, read through GitHub's
+public releases API (no sign-in needed). Each release carries a SHA256SUMS file: it names the
+release's files, and every download is checked against it before use.
 Nothing is installed without someone pressing a button in the dashboard.
 """
 
 from __future__ import annotations
 
 import hashlib
-import html
+import json
 import logging
 import re
 import subprocess
 import sys
 import time
 import urllib.request
-import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -28,10 +26,9 @@ from .net import urlopen
 
 log = logging.getLogger(__name__)
 
-RELEASES_REPO = "TheLogsAreScreaming/NOTORYX-Ops-Releases"
+RELEASES_REPO = "notoryxappdev/NOTORYX-Ops-Releases"
 RELEASES_URL = f"https://github.com/{RELEASES_REPO}/releases"
-FEED = f"{RELEASES_URL}.atom"
-DOWNLOAD = f"{RELEASES_URL}/download"
+API = f"https://api.github.com/repos/{RELEASES_REPO}/releases?per_page=20"
 CACHE_SECONDS = 3600
 
 # Add-ons the dashboard can install: wheel name prefix -> package name and what it is.
@@ -66,24 +63,22 @@ def installed_version(package: str) -> str | None:
 
 
 def _get(url: str, timeout: float = 15) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "notoryx-ops"})
+    req = urllib.request.Request(url, headers={"User-Agent": "notoryx-ops", "Accept": "application/vnd.github+json"}
+                                 if url.startswith("https://api.github.com/") else {"User-Agent": "notoryx-ops"})
     with urlopen(req, timeout=timeout) as r:
         return r.read()
 
 
-def _notes_text(html_text: str) -> str:
-    """Release notes from the feed's HTML, back as simple markdown-ish text (headings and bullets kept)."""
-    t = html.unescape(html_text or "")
-    t = re.sub(r"(?i)<h[1-6][^>]*>", "\n## ", t)
-    t = re.sub(r"(?i)<li[^>]*>", "\n- ", t)
-    t = re.sub(r"(?i)<(br|/p|/h[1-6]|/li|/ul|/tr)[^>]*>", "\n", t)
-    t = re.sub(r"<[^>]+>", "", t)
+def _notes_text(md: str) -> str:
+    """Release notes as the dashboard shows them: headings and bullets kept, bold and links plain."""
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", md.replace("\r\n", "\n"))
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
     return re.sub(r"\n{3,}", "\n\n", t).strip()
 
 
-def _sums_for(tag: str) -> dict[str, str]:
+def _sums(url: str) -> dict[str, str]:
     """A release's SHA256SUMS: file name -> checksum. Also the list of its files."""
-    text = _get(f"{DOWNLOAD}/{tag}/SHA256SUMS", timeout=30).decode()
+    text = _get(url, timeout=30).decode()
     out = {}
     for line in text.splitlines():
         parts = line.split()
@@ -92,41 +87,60 @@ def _sums_for(tag: str) -> dict[str, str]:
     return out
 
 
+def _links(rel: dict[str, Any]) -> dict[str, str]:
+    """A GitHub release's attached files: name -> download URL."""
+    out = {}
+    for link in rel.get("assets") or []:
+        name, url = link.get("name") or "", link.get("browser_download_url") or ""
+        if name and url.startswith("https://"):
+            out[name] = url
+    return out
+
+
 def releases(force: bool = False) -> list[dict[str, Any]]:
-    """App releases (tags starting with v), newest first, from the releases feed. Cached for an hour;
+    """App releases (tags starting with v), newest first, from GitHub. Cached for an hour;
     a failed check keeps showing the last good answer."""
     fresh = time.time() - _cache["at"] < CACHE_SECONDS
     if _cache["releases"] is not None and (fresh and not force):
         return _cache["releases"]
     try:
-        root = ET.fromstring(_get(FEED))
+        data = json.loads(_get(API))
+        if not isinstance(data, list):
+            raise ValueError("unexpected answer")
     except Exception as exc:  # noqa: BLE001
         if _cache["releases"] is not None:
             return _cache["releases"]
         raise UpdateError(f"Couldn't reach GitHub to check for updates: {exc}") from exc
-    ns = {"a": "http://www.w3.org/2005/Atom"}
     out = []
-    for e in root.findall("a:entry", ns):
-        link = e.find("a:link", ns)
-        url = link.get("href", "") if link is not None else ""
-        tag = url.rsplit("/tag/", 1)[-1] if "/tag/" in url else ""
+    for r in data:
+        tag = r.get("tag_name") or ""
         v = parse_version(tag)
         if not v:
             continue
-        out.append({"tag": tag, "version": ".".join(map(str, v)), "key": v,
-                    "name": (e.findtext("a:title", "", ns) or tag), "url": url or RELEASES_URL,
-                    "notes": _notes_text(e.findtext("a:content", "", ns)), "published": e.findtext("a:updated", "", ns),
-                    "assets": None})
+        if r.get("draft"):
+            continue
+        url = r.get("html_url") or f"{RELEASES_URL}/tag/{tag}"
+        out.append({"tag": tag, "version": ".".join(map(str, v)), "key": v, "name": r.get("name") or tag,
+                    "url": url, "notes": _notes_text(r.get("body") or ""),
+                    "published": r.get("published_at") or r.get("created_at") or "",
+                    "assets": None, "links": _links(r)})
     out.sort(key=lambda r: r["key"], reverse=True)
     if out:
-        try:
-            sums = _sums_for(out[0]["tag"])
-            out[0]["assets"] = {name: f"{DOWNLOAD}/{out[0]['tag']}/{name}" for name in [*sums, "SHA256SUMS"]}
-            out[0]["sums"] = sums
-        except Exception as exc:  # noqa: BLE001
-            if _cache["releases"] is not None:
-                return _cache["releases"]
-            raise UpdateError(f"Couldn't read the newest release's file list: {exc}") from exc
+        newest = out[0]
+        links = newest.pop("links")
+        if "SHA256SUMS" not in links:
+            newest["assets"], newest["sums"] = {}, {}
+        else:
+            try:
+                sums = _sums(links["SHA256SUMS"])
+            except Exception as exc:  # noqa: BLE001
+                if _cache["releases"] is not None:
+                    return _cache["releases"]
+                raise UpdateError(f"Couldn't read the newest release's file list: {exc}") from exc
+            newest["assets"] = {name: links[name] for name in [*sums, "SHA256SUMS"] if name in links}
+            newest["sums"] = sums
+        for r in out[1:]:
+            r.pop("links", None)
     _cache.update(at=time.time(), releases=out)
     return out
 

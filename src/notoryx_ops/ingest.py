@@ -65,6 +65,8 @@ class Ingest:
         self.hub = hub
         self.counts = {"ok": 0, "bad": 0}
         self.field = None  # set by the station: field reports and position tracks
+        self.netshare = None  # set by the station: the opt-in network summary
+        self.emergency = None  # set by the station: SOS alarms and the status board
         self.listeners: list = []  # called with every live packet event (e.g. to follow a sent message's echoes)
 
     def handle(
@@ -96,6 +98,11 @@ class Ingest:
         message = None
         if pkt.payload_type == "group_text":
             message = decrypt_group_text(bytes.fromhex(pkt.payload), self.channels)
+        if self.netshare and source == "radio":  # only what the station's own radio heard
+            try:
+                self.netshare.record(pkt, snr, message.sender if message else None)
+            except Exception:  # noqa: BLE001 - counting must never stop packet intake
+                log.exception("couldn't count a packet for the network summary")
 
         node_key = pkt.advert.public_key if pkt.advert else None
         row = {
@@ -124,7 +131,9 @@ class Ingest:
             a = pkt.advert
             direct = observer if pkt.hops == 0 else None
             self.store.upsert_node(
-                a.public_key, a.name, a.node_type, a.lat, a.lon, a.timestamp, now, snr if direct else None, direct
+                a.public_key, a.name, a.node_type, a.lat, a.lon, a.timestamp, now, snr if direct else None, direct,
+                # Only an advert heard as it happens says anything about the sender's clock.
+                clock_offset=a.timestamp - now if received_at is None and a.timestamp else None,
             )
             if self.field and not self.store.is_ignored(a.public_key):
                 self.field.on_advert(a.public_key, a.lat, a.lon, now)
@@ -142,11 +151,19 @@ class Ingest:
                     self.field.on_message(message.channel, message.sender, message.text, now)
                 except Exception:  # noqa: BLE001 - a bad report must never stop packet intake
                     log.exception("couldn't read a field message")
+            if fresh and self.emergency:
+                try:
+                    self.emergency.on_text(message.channel, message.sender, message.text, now)
+                except Exception:  # noqa: BLE001 - nor may a bad check-in or SOS
+                    log.exception("couldn't read a check-in or SOS")
             if fresh and live:
                 relay_path = pkt.path
+                # One of this station's own messages coming back through a repeater?
+                sent_id = self.store.match_sent(message.channel, message.sender, message.text, pkt.packet_hash, now)
                 self.hub.publish({"type": "message", "channel": message.channel, "sender": message.sender,
                                   "text": message.text, "received_at": now, "hops": pkt.hops,
-                                  "relay_path": relay_path})
+                                  "relay_path": relay_path, "own": sent_id is not None, "sent_id": sent_id,
+                                  "copies": 1})
 
         event = {"type": "packet", "repeat": repeat, **row}
         if pkt.advert:
@@ -163,6 +180,19 @@ class Ingest:
         elif live:  # caught-up history is stored but not drawn as if it had just happened
             self.hub.publish(event)
         return event
+
+    def handle_direct(self, pubkey_prefix: str, text: str, now: float | None = None) -> None:
+        """A direct message to the station radio. Kept only when it is an SOS or a check-in."""
+        if not self.emergency:
+            return
+        prefix = pubkey_prefix.lower()
+        try:
+            rows = self.store.q("SELECT public_key, name FROM nodes WHERE public_key LIKE ? LIMIT 2", (prefix + "%",))
+            node = rows[0] if len(rows) == 1 else None
+            self.emergency.on_text("direct", node["name"] if node else None, text, now or time.time(),
+                                   sender_key=node["public_key"] if node else prefix)
+        except Exception:  # noqa: BLE001 - never lose the radio link over one message
+            log.exception("couldn't read a direct message")
 
     def handle_telemetry(self, pubkey_pre: str, lpp: list, now: float | None = None) -> None:
         """Cache server-pushed sensor telemetry and broadcast a live event."""

@@ -9,9 +9,10 @@ import os
 import re
 import signal
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
@@ -21,10 +22,16 @@ from pydantic import BaseModel, Field
 from . import (
     analytics,
     battery,
+    channel_names,
+    clusters,
     contactwarn,
     decoder,
+    doctor,
+    godark,
     integrations,
+    linked,
     maps,
+    netgraph,
     netstats,
     pathtrace,
     planning,
@@ -33,6 +40,7 @@ from . import (
     regionlabel,
     relay_attr,
     rfstats,
+    selfcheck,
     settings,
     updates,
     who_repeats,
@@ -58,6 +66,14 @@ class DmIn(BaseModel):
 class SendIn(BaseModel):
     channel: str = Field(min_length=1, max_length=40)
     text: str = Field(min_length=1, max_length=300)
+
+
+class GuessIn(BaseModel):
+    names: list[Annotated[str, Field(max_length=40)]] = Field(min_length=1, max_length=200)
+
+
+class ChannelIn(BaseModel):
+    channel: str = Field(min_length=1, max_length=40)
 
 
 def web_dir() -> Path | None:
@@ -98,6 +114,11 @@ class RepeaterPatch(BaseModel):
     notes: str | None = Field(default=None, max_length=500)
     enabled: bool | None = None
     watch_only: bool | None = None
+    battery_type: str | None = Field(default=None, max_length=12)
+
+
+class LinkedJoin(BaseModel):
+    code: str = Field(min_length=16, max_length=80)
 
 
 class BulkIn(BaseModel):
@@ -178,12 +199,25 @@ class PackIn(BaseModel):
     max_zoom: int = Field(default=13, ge=0, le=14)
 
 
+class DarkIn(BaseModel):
+    dark: bool
+
+
+class AckIn(BaseModel):
+    note: str = Field(default="", max_length=200)
+
+
+class WatchIn(BaseModel):
+    minutes: int = Field(ge=0, le=1440)
+
+
 class DecodeIn(BaseModel):
     raw: str = Field(max_length=1200)
 
 
 def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
     st = station or Station(cfg)
+    name_finder = channel_names.NameFinder(st.store)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -203,6 +237,14 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
 
     def admin(request: Request) -> None:
         auth.require(request, "admin")
+
+    @app.middleware("http")
+    async def dark_gate(request: Request, call_next):
+        # While the station is dark, anything that would transmit or connect out is refused here with one
+        # clear answer. The radio link and the HTTP helper refuse as well, whatever this list misses.
+        if godark.is_dark() and godark.blocks(request.method, request.url.path):
+            return JSONResponse({"detail": godark.TX_MESSAGE, "dark": True}, status_code=409)
+        return await call_next(request)
 
     # Paths anyone may open even when accounts are on.
     open_paths = ("/api/auth/", "/api/public/")
@@ -294,6 +336,23 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
         st.store.audit("user_remove", {"id": uid})
         return {"ok": True}
 
+    @app.get("/api/doctor")
+    async def mesh_doctor():
+        """Grade the local mesh from the last day of traffic and fleet checks, with what to fix first."""
+        return await asyncio.to_thread(doctor.examine, st.store, cfg.observer_name, dict(st.ingest.counts), None,
+                                       cfg.battery_warn_hours or 48, cfg.clock_warn_minutes or 10)
+
+    @app.get("/api/netgraph")
+    async def mesh_graph(hours: int = 24):
+        """Who hears whom, how well, and which nodes the mesh depends on."""
+        return await asyncio.to_thread(netgraph.graph, st.store, max(1, min(int(hours), 24 * 14)))
+
+    @app.get("/api/netgraph/whatif")
+    async def mesh_graph_what_if(links: str = "", hours: int = 24):
+        """What a new repeater would change, if it linked to the nodes given (comma separated). Nothing is saved."""
+        ids = [x.strip() for x in links.split(",") if x.strip()][:80]
+        return await asyncio.to_thread(netgraph.what_if, st.store, ids, max(1, min(int(hours), 24 * 14)))
+
     @app.exception_handler(RadioError)
     async def radio_error(_req, exc: RadioError):
         return JSONResponse({"detail": str(exc)}, status_code=503)
@@ -307,10 +366,71 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
     def station_info():
         return st.info()
 
+    @app.get("/api/station/selfcheck")
+    def station_selfcheck():
+        """What's wrong with the station right now, worst first, each with what to do about it."""
+        return selfcheck.report(st)
+
+    @app.get("/api/station/storage")
+    def station_storage():
+        """Database size, free space inside it, and how far back the history goes."""
+        return st.store.storage()
+
+    @app.post("/api/station/compact", dependencies=[Depends(admin)])
+    async def station_compact():
+        """Drop expired history now and give the free space back to the disk."""
+        gone = await asyncio.to_thread(st.store.prune, cfg.packet_retention_days, cfg.fleet_history_days)
+        result = await asyncio.to_thread(st.store.maintain, True)
+        return {**result, "rows_removed": gone, "storage": st.store.storage()}
+
     @app.get("/api/privacy")
     def privacy_flows():
         """Everything that can leave this station, whether it's on, and where to turn it off."""
-        return {"flows": privacy.view(cfg)}
+        dark = st.dark.active
+        return {"dark": dark, "flows": [{**f, "cut": dark} for f in privacy.view(cfg)]}
+
+    # ---- go dark --------------------------------------------------------------
+    @app.get("/api/dark")
+    def dark_state():
+        """Whether the station is dark (not transmitting, nothing connecting out), since when and who set it."""
+        return st.dark.view()
+
+    @app.post("/api/dark", dependencies=[Depends(admin)])
+    async def dark_set(body: DarkIn, request: Request):
+        """Go dark or go live. Admins only. The choice is saved and survives a restart."""
+        return await st.set_dark(body.dark, who(request))
+
+    # ---- SOS alarms -----------------------------------------------------------
+    @app.get("/api/sos")
+    def sos_list(open: bool = False, hours: float = 72):
+        """SOS alarms, newest first. Unacknowledged ones are always included."""
+        return st.emergency.alarms(open, max(1, min(hours, 24 * 90)))
+
+    @app.post("/api/sos/{alarm_id}/ack", dependencies=[Depends(operator)])
+    def sos_ack(alarm_id: int, body: AckIn, request: Request):
+        """Acknowledge an alarm. Kept with who did it and when; the first acknowledgement stands."""
+        before = st.store.one("SELECT acked_by FROM sos_alarms WHERE id = ?", (alarm_id,))
+        if not before:
+            raise HTTPException(404, "No such alarm.")
+        if before["acked_by"] is not None:
+            raise HTTPException(409, f"{before['acked_by']} already acknowledged this alarm.")
+        return st.emergency.acknowledge(alarm_id, who(request), body.note)
+
+    @app.post("/api/sos/demo", dependencies=[Depends(operator)])
+    def sos_demo(all_clear: bool = False):
+        """Demo mode only: a made-up SOS (or its all clear) arrives on the Public channel."""
+        if not st.demo:
+            raise HTTPException(404, "This only works in demo mode.")
+        alarms = st.emergency.alarms(hours=1)
+        if all_clear:
+            sender = next((a["sender"] for a in alarms if a["all_clear_at"] is None), "Demo Hiker")
+        else:
+            # Someone whose last alarm is not still taking repeats quietly, so the alarm shows each time.
+            quiet = {a["sender"] for a in alarms if not a["open"] and a["all_clear_at"] is None}
+            sender = next((n for n in ("Demo Hiker", "Demo Truck", "Demo Kitchen", "Demo Base") if n not in quiet),
+                          "Demo Hiker")
+        st.demo.emit(st.demo.sos_packet(sender, all_clear=all_clear))
+        return {"ok": True, "sender": sender}
 
     @app.get("/api/station/radio")
     async def station_radio():
@@ -396,8 +516,8 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
     # ---- packets ------------------------------------------------------------
     @app.get("/api/packets")
     def packets(limit: int = 200, before: float | None = None, type: str | None = None,
-                observer: str | None = None, since: float | None = None):
-        return st.store.recent_packets(limit, before, type, observer, since)
+                observer: str | None = None, since: float | None = None, hash: str | None = None):
+        return st.store.recent_packets(limit, before, type, observer, since, phash=hash)
 
     @app.get("/api/packets/{phash}")
     def packet_detail(phash: str):
@@ -411,7 +531,11 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
             msg = m.__dict__ if m else None
         for r in rows:
             r["path"] = json.loads(r["path"])
-        return {"decoded": pkt.to_dict(), "message": msg, "receptions": rows}
+        # A channel hash is one byte, so a name is only a match by hash unless the message above decrypted.
+        named = [c.name for c in st.channels if pkt.channel_hash and c.hash == pkt.channel_hash]
+        return {"decoded": pkt.to_dict(), "message": msg, "receptions": rows,
+                "channel_name": msg["channel"] if msg else (named[0] if len(named) == 1 else None),
+                "channel_verified": msg is not None}
 
     @app.post("/api/decode")
     def decode(body: DecodeIn):
@@ -463,6 +587,18 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
             r["telemetry_at"] = t["received_at"] if t else None
         return mark(rows)
 
+    @app.get("/api/nodes/{public_key}/packets")
+    def node_packets(public_key: str, limit: int = 8, hours: float = 24):
+        """Recent packets heard from or through a node, for the map's node popup."""
+        key = public_key.lower()
+        if len(key) != 64 or any(ch not in "0123456789abcdef" for ch in key):
+            raise HTTPException(400, "That isn't a full public key.")
+        hours = max(0.25, min(hours, 24 * 7))
+        shared = st.store.one("SELECT COUNT(*) n FROM nodes WHERE prefix = ? AND public_key != ?", (key[:2], key))
+        return {"public_key": key, "prefix": key[:2], "shares_prefix_with": shared["n"] if shared else 0,
+                "hours": hours,
+                "packets": st.store.node_packets(key, time.time() - hours * 3600, max(1, min(limit, 50)))}
+
     @app.get("/api/nodes/{public_key}/reach")
     def node_reach_ep(public_key: str):
         if not re.fullmatch(r"[0-9a-fA-F]{64}", public_key):
@@ -479,6 +615,12 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
             raise HTTPException(404, "No telemetry cached for that node yet.")
         t["summary"] = _telemetry_summary(t["lpp"])
         return t
+
+    @app.get("/api/nodes/clusters")
+    def nodes_clusters(zoom: int = 10, include_ignored: bool = False):
+        all_nodes = mark(st.store.nodes(include_ignored))
+        zoom = max(1, min(18, zoom))
+        return clusters.build_clusters(all_nodes, zoom)
 
     @app.get("/api/nodes/{public_key}/rf-stats")
     def node_rf_stats_endpoint(public_key: str):
@@ -530,7 +672,30 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
                 (min(limit, 2000),),
             )
         rows = relay_attr.enrich_messages(st.store, rows, pre)
-        return regionlabel.annotate_messages(st.store, rows)
+        rows = regionlabel.annotate_messages(st.store, rows)
+        return own_messages(rows, channel, len(rows) >= min(limit, 2000))
+
+    def own_messages(rows: list[dict], channel: str | None, full: bool) -> list[dict]:
+        """Mark the messages this station sent, and add the ones no repeater has passed back yet.
+
+        `rows` is newest first. When the page is full, waiting messages older than its oldest row are left out
+        so they do not show up out of place."""
+        hashes = [r["packet_hash"] for r in rows]
+        mine = st.store.sent_for(hashes)
+        copies = st.store.copies(list(mine))
+        for r in rows:
+            sid = mine.get(r["packet_hash"])
+            r["own"] = sid is not None
+            if sid is not None:
+                r["sent_id"] = sid
+                r["copies"] = copies.get(r["packet_hash"], 1)
+        since = rows[-1]["received_at"] if rows and full else 0.0
+        waiting = [{"id": None, "sent_id": w["id"], "channel": w["channel"], "sender": w["sender"], "text": w["text"],
+                    "received_at": w["sent_at"], "hops": None, "own": True, "pending": True}
+                   for w in st.store.waiting_sent(channel, since)]
+        if not waiting:
+            return rows
+        return sorted(rows + waiting, key=lambda r: r["received_at"], reverse=True)
 
     sent_times: list[float] = []
 
@@ -552,15 +717,23 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
             raise HTTPException(429, "Wait a few seconds between messages to save airtime.")
         if len(sent_times) >= 20:
             raise HTTPException(429, "That's 20 messages in 10 minutes. Wait a bit to save airtime.")
+        # Recorded before it goes out, so a copy that comes back at once still finds it.
+        sender = st.radio.info().get("name")
+        sent_id = st.store.add_sent(now, ch.name, text, sender)
         try:
             await st.radio.send_channel(ch.key, text)
         except RadioError as exc:
+            st.store.x("DELETE FROM sent_messages WHERE id = ?", (sent_id,))
             raise HTTPException(503, str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
+            st.store.x("DELETE FROM sent_messages WHERE id = ?", (sent_id,))
             raise HTTPException(503, f"The radio didn't send it: {exc}") from exc
         sent_times.append(now)
+        if st.store.one("SELECT 1 AS x FROM sent_messages WHERE id = ? AND heard_at IS NULL", (sent_id,)):
+            st.hub.publish({"type": "message_sent", "sent_id": sent_id, "channel": ch.name, "sender": sender,
+                            "text": text, "received_at": now, "hops": None, "own": True, "pending": True})
         st.store.audit("channel_send", {"channel": ch.name, "length": len(text), "by": who(request)})
-        return {"sent": True, "channel": ch.name, "at": now}
+        return {"sent": True, "channel": ch.name, "at": now, "sent_id": sent_id}
 
     # ---- direct messages -------------------------------------------------------
     def dm_key(key: str) -> str:
@@ -712,11 +885,69 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
             "SELECT channel_hash, COUNT(DISTINCT hash) n FROM packets WHERE channel_hash IS NOT NULL"
             " AND received_at >= ? GROUP BY channel_hash", (time.time() - 86400,))}
         known = {c.hash for c in st.channels}
+        names = name_finder.check([h for h in sorted(heard) if h not in known], known)
         return {
             "channels": [{"name": c.name, "hash": c.hash, "messages": (counts.get(c.name) or {}).get("n", 0),
                           "last": (counts.get(c.name) or {}).get("last")} for c in st.channels],
-            "unknown": [{"hash": h, "packets_24h": n} for h, n in sorted(heard.items()) if h not in known],
+            "unknown": [{"hash": h, "packets_24h": n, "name": (names.get(h) or {}).get("name")}
+                        for h, n in sorted(heard.items()) if h not in known],
         }
+
+    def unknown_hashes() -> list[str]:
+        known = {c.hash for c in st.channels}
+        return [r["channel_hash"] for r in st.store.q(
+            "SELECT DISTINCT channel_hash FROM packets WHERE channel_hash IS NOT NULL AND received_at >= ?",
+            (time.time() - 86400,)) if r["channel_hash"] not in known]
+
+    @app.post("/api/channels/guess", dependencies=[Depends(operator)])
+    def channels_guess(body: GuessIn):
+        """Test hashtag names against packets already stored. A name counts only when it authenticates a packet."""
+        hashes = unknown_hashes()
+        return {"tried": len(body.names), "found": name_finder.guess(body.names, hashes)}
+
+    @app.post("/api/channels/add", dependencies=[Depends(admin)])
+    async def channels_add(body: ChannelIn, request: Request):
+        """Add a hashtag channel to the station's settings so it is read from now on."""
+        name = channel_names.clean_name(body.channel)
+        if not name:
+            raise HTTPException(400, "That isn't a hashtag channel name.")
+        if any(c.name == name for c in st.channels):
+            return {"channel": name, "added": False}
+        await st.apply_settings({"channels": [*cfg.channel_keys, name]})
+        st.store.audit("channel_add", {"channel": name, "by": who(request)})
+        return {"channel": name, "added": True}
+
+    @app.get("/api/channels/radio")
+    async def channels_radio():
+        """Which of the station's channels the station radio can send on. Reads the radio's slots; nothing on air."""
+        if not st.radio.connected:
+            return {"connected": False, "channels": {}, "free_slots": 0}
+        try:
+            slots = await st.radio.channel_slots()
+        except Exception:  # noqa: BLE001
+            return {"connected": False, "channels": {}, "free_slots": 0}
+        by_key = {s["key"]: s["idx"] for s in slots if s["key"].strip("0")}
+        free = sum(1 for s in slots if not s["name"] and not s["key"].strip("0"))
+        return {"connected": True, "free_slots": free,
+                "channels": {c.name: by_key.get(c.key.hex()) for c in st.channels}}
+
+    @app.post("/api/channels/radio", dependencies=[Depends(operator)])
+    async def channel_to_radio(body: ChannelIn, request: Request):
+        """Put one of the station's channels in a free slot on the station radio, so it can send there."""
+        try:
+            ch = st.channel(body.channel)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if not st.radio.connected:
+            raise HTTPException(503, "The station radio isn't connected.")
+        try:
+            slot = await st.radio.add_channel(ch.name, ch.key)
+        except RadioError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(503, f"The radio didn't take the channel: {exc}") from exc
+        st.store.audit("channel_to_radio", {"channel": ch.name, "radio_slot": slot, "by": who(request)})
+        return {"channel": ch.name, "radio_slot": slot}
 
     @app.get("/api/observers")
     def observers():
@@ -905,11 +1136,25 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
         t = st.field.remove_team(tid)
         if not t:
             raise HTTPException(404, "No such team.")
+        st.store.x("DELETE FROM team_watch WHERE team_id = ?", (tid,))
         spec = f"{fieldmod.team_channel_name(t['name'])}={t['channel_key']}"
         if spec in cfg.channel_keys:
             await st.apply_settings({"channels": [c for c in cfg.channel_keys if c != spec]})
         st.store.audit("team_remove", {"team": t["name"]})
         return {"ok": True, "note": "The channel stays on any radio it was added to; remove it there if you no longer need it."}
+
+    @app.get("/api/field/status")
+    def field_status():
+        """The status board: each team member's latest check-in and who is overdue."""
+        return st.emergency.board()
+
+    @app.put("/api/field/teams/{tid}/checkin", dependencies=[Depends(operator)])
+    def field_team_checkin(tid: int, body: WatchIn):
+        """Set how often a team should check in (minutes); 0 turns the overdue warning off."""
+        w = st.emergency.set_watch(tid, body.minutes)
+        st.store.audit("team_checkin_interval", {"team": tid, "minutes": body.minutes})
+        st.emergency.check_overdue()
+        return w
 
     @app.get("/api/field/tracks")
     def field_tracks(hours: float = 12, team_id: int | None = None):
@@ -1002,6 +1247,59 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
             raise HTTPException(503, "The station radio isn't connected.")
         return {"started": st.fleet.poll_now()}
 
+    @app.post("/api/fleet/{rid}/clock-sync", dependencies=[Depends(operator)])
+    async def fleet_clock_sync(rid: int):
+        """Ask one repeater to set its clock from the station's. One login and one command over the air."""
+        if not st.radio.connected:
+            raise HTTPException(503, "The station radio isn't connected.")
+        return await st.fleet.sync_clock(rid)
+
+    @app.get("/api/fleet/battery-types")
+    def battery_types():
+        return battery.KINDS
+
+    # ---- linked stations -------------------------------------------------------
+    @app.get("/api/linked")
+    def linked_view():
+        return st.linked.view()
+
+    @app.get("/api/linked/code", dependencies=[Depends(admin)])
+    def linked_code():
+        """The group code, for passing on to the next station. Admins only."""
+        return {"code": cfg.linked_code}
+
+    @app.post("/api/linked/create", dependencies=[Depends(admin)])
+    async def linked_create():
+        code = linked.new_code()
+        await st.apply_settings({"linked": {"group_code": code, "enabled": True}})
+        await st.linked.sync()
+        return {"code": code, **st.linked.info()}
+
+    @app.post("/api/linked/join", dependencies=[Depends(admin)])
+    async def linked_join(body: LinkedJoin):
+        await st.apply_settings({"linked": {"group_code": body.code, "enabled": True}})
+        await st.linked.sync()
+        return st.linked.info()
+
+    @app.post("/api/linked/leave", dependencies=[Depends(admin)])
+    async def linked_leave():
+        """Remove this station's summary from the relay and forget the group code."""
+        if st.linked.ready:
+            try:
+                await asyncio.to_thread(st.linked.leave_once)
+            except Exception:  # noqa: BLE001, S110 (the relay drops it after two days anyway)
+                pass
+        await st.apply_settings({"linked": {"enabled": False, "group_code": ""}})
+        return st.linked.info()
+
+    @app.post("/api/linked/sync", dependencies=[Depends(operator)])
+    async def linked_sync():
+        if not st.linked.ready:
+            raise HTTPException(400, "Linked stations is off.")
+        st.linked.last_sent = None
+        await st.linked.sync()
+        return st.linked.info()
+
     @app.get("/api/fleet/bulk/settings")
     def bulk_settings():
         return sorted(BULK_SETTINGS)
@@ -1038,19 +1336,13 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
     # ---- alerts ---------------------------------------------------------------
     @app.post("/api/alerts/test", dependencies=[Depends(operator)])
     async def alert_test():
-        if not (cfg.discord_webhook or cfg.webhook_url):
-            raise HTTPException(400, "Add a Discord webhook or a webhook URL first.")
-        from .alerts import post_json
+        from .alerts import channels, send
 
-        out = {}
-        if cfg.discord_webhook:
-            out["discord"] = await asyncio.to_thread(
-                post_json, cfg.discord_webhook, {"content": f"✅ {cfg.name}: test alert from NOTORYX Ops"}, None)
-        if cfg.webhook_url:
-            out["webhook"] = await asyncio.to_thread(
-                post_json, cfg.webhook_url, {"event": "test", "station": cfg.name, "message": "Test alert from NOTORYX Ops"},
-                cfg.webhook_secret or None)
-        return out
+        if not channels(cfg):
+            raise HTTPException(400, "Add a Discord webhook, an ntfy topic or a webhook URL first.")
+        message = "Test alert from NOTORYX Ops"
+        return await asyncio.to_thread(
+            send, cfg, message, "test", {"event": "test", "station": cfg.name, "message": message})
 
     @app.get("/api/alerts")
     def alerts(open: bool = False, limit: int = 200):
@@ -1184,7 +1476,8 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
     @app.post("/api/maps/import", dependencies=[Depends(admin)])
     async def map_pack_import(request: Request, name: str | None = None):
         """Add a map pack from an MBTiles file (sent as the request body)."""
-        dest = cfg.data_dir / "exports" / f"import-{int(time.time())}.mbtiles"
+        # A unique name: two uploads in the same second must not share a file.
+        dest = cfg.data_dir / "exports" / f"import-{uuid.uuid4().hex}.mbtiles"
         dest.parent.mkdir(parents=True, exist_ok=True)
         size = 0
         with dest.open("wb") as f:

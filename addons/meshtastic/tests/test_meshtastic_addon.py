@@ -284,9 +284,18 @@ def test_channel_messages_are_kept_and_can_be_sent(tmp_path):
         addon.keep_message({"from": RELAY_A, "to": ME, "channel": 0, "decoded": {"text": "a direct message"}})
         msgs = c.get("/api/addons/meshtastic/messages?channel=0").json()
         assert [m["text"] for m in msgs] == ["hello there"] and msgs[0]["hops"] == 2
-        assert c.get("/api/addons/meshtastic/channels").json()[0]["messages"] == 1
+        first = c.get("/api/addons/meshtastic/channels").json()[0]
+        assert first["messages"] == 1 and first["last"] == msgs[0]["received_at"]
+        assert c.get("/api/addons/meshtastic/channels").json()[1]["last"] is None
+        seen = []
+        st.hub.publish = seen.append
         r = c.post("/api/addons/meshtastic/send", json={"channel": 0, "text": "from the station"})
         assert r.status_code == 200, r.text
+        # The live event carries the stored row, so the dashboard need not fetch the list again.
+        (ev,) = [e for e in seen if e["type"] == "mt_message"]
+        newest = c.get("/api/addons/meshtastic/messages?channel=0").json()[0]
+        assert ev["channel"] == 0 and ev["message"]["id"] == newest["id"] and ev["message"]["sent"] == 1
+        assert ev["message"]["text"] == "from the station" == newest["text"]
         assert fake.sent_text[-1] == (0, "from the station")
         assert c.post("/api/addons/meshtastic/send", json={"channel": 0, "text": "again"}).status_code == 429
         assert c.post("/api/addons/meshtastic/send", json={"channel": 5, "text": "x"}).status_code == 404

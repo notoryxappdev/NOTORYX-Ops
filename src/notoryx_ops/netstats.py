@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from . import __version__, analytics
+from . import __version__, analytics, godark
 from .config import Config
 from .store import NODE_NOT_IGNORED, Store
 
@@ -146,7 +146,8 @@ class StatsPush:
 
     @property
     def ready(self) -> bool:
-        return bool(self.cfg.stats_push_enabled and self.cfg.stats_push_url and self.cfg.stats_push_token)
+        return bool(self.cfg.stats_push_enabled and self.cfg.stats_push_url and self.cfg.stats_push_token
+                    and not godark.is_dark())
 
     def _post(self, body: bytes) -> int:
         from .net import tls_context
@@ -155,6 +156,7 @@ class StatsPush:
             self.cfg.stats_push_url, data=body, method="POST",
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.cfg.stats_push_token}",
                      "User-Agent": f"notoryx-ops/{__version__}"})
+        godark.check_network()  # nothing leaves a dark station
         with urllib.request.urlopen(req, timeout=20, context=tls_context()) as resp:  # noqa: S310 (URL set by the admin)
             return resp.status
 

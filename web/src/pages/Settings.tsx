@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from "react";
-import { ago, api, getToken, setToken, unignoreNode, useApi } from "../api";
+import { ago, api, clock, getToken, setToken, unignoreNode, useApi } from "../api";
 import { LookGallery } from "../components/ThemePicker";
 import Accounts from "../components/Accounts";
 import RadioCard from "../components/RadioCard";
@@ -73,7 +73,34 @@ const SECTIONS: [string, string][] = [
   ["set-access", "Access"],
 ];
 
+/** A switch that is ticked or unticked but not saved yet, in words; null once the page matches the station. */
+function unsaved(ticked: boolean, saved: boolean): string | null {
+  if (ticked === saved) return null;
+  return ticked ? "Not on yet: press Save to turn it on." : "Still on: press Save to turn it off.";
+}
+
+/** One line on how live activity sharing is doing. */
+function shareStatus(n: any, ticked: boolean, saved: boolean): string {
+  const pending = unsaved(ticked, saved);
+  if (pending) return pending;
+  if (!saved) return "Off. Nothing is counted or sent.";
+  if (n?.state === "error") return `On, but the last summary wasn't sent: ${n.error}. The next one is tried after more radio traffic.`;
+  if (n?.enabled && n.last_sent) return `On. Last summary sent ${clock(n.last_sent, false)}: ${n.last_packets} packets, ${n.last_nodes} new node IDs.`;
+  return "On. The first summary goes out 5 minutes after the radio hears a packet.";
+}
+
+/** One line on how the 7-day totals push is doing. */
+function totalsStatus(n: any, ticked: boolean, saved: boolean): string {
+  const pending = unsaved(ticked, saved);
+  if (pending) return pending;
+  if (!saved) return "Off. Nothing is sent.";
+  if (n?.state === "error") return `On, but the last send failed: ${n.error}.`;
+  if (n?.enabled && n.last_push) return `On. Last sent ${clock(n.last_push, false)}.`;
+  return "On. The first totals go out about half a minute after it is turned on, then every 15 minutes.";
+}
+
 const CHANNEL_HELP = "Public, a #hashtag channel, or a private channel as Name=32 hex digits.";
+const CHANNEL_NAMES: Record<string, string> = { discord: "Discord", ntfy: "ntfy", webhook: "Webhook" };
 
 export default function Settings() {
   const units = useUnits();
@@ -84,6 +111,8 @@ export default function Settings() {
   const [newChan, setNewChan] = useState("");
   const [token, setTok] = useState<string | null>(null);
   const [discord, setDiscord] = useState<string | null>(null);
+  const [ntfyUrl, setNtfyUrl] = useState<string | null>(null);
+  const [ntfyTok, setNtfyTok] = useState<string | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [mqttPw, setMqttPw] = useState<Record<number, string | null>>({});
   const [metricsTok, setMetricsTok] = useState<string | null>(null);
@@ -93,6 +122,7 @@ export default function Settings() {
   const [intMsg, setIntMsg] = useState("");
   const [base, setBase] = useState("");
   const me = useMe();
+  const { data: stn, reload: reloadStn } = useApi<any>("/api/station", 60000);
 
   const load = () =>
     api("/api/settings")
@@ -107,7 +137,7 @@ export default function Settings() {
     if (loaded && id) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" }));
   }, [loaded]);
 
-  if (!s) return err ? <div className="err">{err}</div> : <div className="empty">Loading…</div>;
+  if (!s) return err ? <div className="err">{err}</div> : <div className="empty loading">Loading…</div>;
   const set = (path: string, value: unknown) => {
     const [a, b] = path.split(".");
     setS((x: S) => ({ ...x, [a]: b ? { ...x[a], [b]: value } : value }));
@@ -126,7 +156,7 @@ export default function Settings() {
       integrations: { ...s.integrations, metrics_token: metricsTok, stats_push_token: statsTok },
       homeassistant: { ...s.homeassistant, password: haPw },
       postgres: { enabled: s.postgres.enabled, dsn: pgDsn },
-      alerts: { webhook_url: s.alerts.webhook_url, discord_webhook: discord, webhook_secret: secret, radio_lost_minutes: s.alerts.radio_lost_minutes },
+      alerts: { webhook_url: s.alerts.webhook_url, discord_webhook: discord, ntfy_url: ntfyUrl, ntfy_token: ntfyTok, webhook_secret: secret, radio_lost_minutes: s.alerts.radio_lost_minutes },
       mqtt: s.mqtt.map((m: any, i: number) => ({ ...m, password: mqttPw[i] === undefined ? null : mqttPw[i] })),
       corescope: (s.corescope || []).map((c: any) => ({ name: c.name, url: c.url, seed_nodes: c.seed_nodes })),
     };
@@ -135,6 +165,7 @@ export default function Settings() {
         if (token !== null) setToken(token);
         setS(r.settings);
         setBase(JSON.stringify(r.settings));
+        reloadStn();
         setTok(null);
         setDiscord(null);
         setSecret(null);
@@ -152,8 +183,9 @@ export default function Settings() {
   }
 
   const r = s.radio;
-  const secretsTyped = [token, discord, secret, metricsTok, statsTok, haPw, pgDsn].some((v) => v !== null) || Object.keys(mqttPw).length > 0;
+  const secretsTyped = [token, discord, ntfyUrl, ntfyTok, secret, metricsTok, statsTok, haPw, pgDsn].some((v) => v !== null) || Object.keys(mqttPw).length > 0;
   const dirty = secretsTyped || JSON.stringify(s) !== base;
+  const saved = base ? JSON.parse(base).integrations : {};
   return (
     <>
       <div className="settop">
@@ -332,6 +364,8 @@ export default function Settings() {
             <Field label="Seconds between repeaters"><input type="number" min={5} value={s.fleet.stagger_seconds} onChange={(e) => set("fleet.stagger_seconds", Number(e.target.value))} /></Field>
             <Field label="Quiet after (hours)"><input type="number" step="0.5" value={s.fleet.quiet_hours} onChange={(e) => set("fleet.quiet_hours", Number(e.target.value))} /></Field>
             <Field label="Low battery (volts)"><input type="number" step="0.05" value={s.fleet.low_battery_volts} onChange={(e) => set("fleet.low_battery_volts", Number(e.target.value))} /></Field>
+            <Field label="Warn before a battery runs out (hours)" hint="An alert goes out when a forecast drops under this. 0 = off."><input type="number" min={0} step="1" value={s.fleet.battery_warn_hours} onChange={(e) => set("fleet.battery_warn_hours", Number(e.target.value))} /></Field>
+            <Field label="Warn when a clock is off by (minutes)" hint="Read from adverts, so it costs no airtime. 0 = off."><input type="number" min={0} step="1" value={s.fleet.clock_warn_minutes} onChange={(e) => set("fleet.clock_warn_minutes", Number(e.target.value))} /></Field>
             <Field label="Expected firmware" hint="Older repeaters get an alert. Empty = off."><input value={s.fleet.expected_firmware} placeholder="1.11.0" onChange={(e) => set("fleet.expected_firmware", e.target.value)} /></Field>
           </div>
         </div>
@@ -341,6 +375,12 @@ export default function Settings() {
           <div className="stack">
             <Field label="Discord webhook">
               <Secret isSet={s.alerts.discord_webhook_set} value={discord} onChange={setDiscord} placeholder="https://discord.com/api/webhooks/…" />
+            </Field>
+            <Field label="ntfy topic URL" hint="Phone notifications through the ntfy app. On ntfy.sh anyone who knows the topic can read it, so use a long, hard-to-guess name.">
+              <Secret isSet={s.alerts.ntfy_url_set} value={ntfyUrl} onChange={setNtfyUrl} placeholder="https://ntfy.sh/your-topic" />
+            </Field>
+            <Field label="ntfy access token" hint="Only for a protected topic or your own ntfy server.">
+              <Secret isSet={s.alerts.ntfy_token_set} value={ntfyTok} onChange={setNtfyTok} placeholder="tk_…" />
             </Field>
             <Field label="Webhook URL" hint="Receives each alert as JSON.">
               <input value={s.alerts.webhook_url} placeholder="https://example.com/hook" onChange={(e) => set("alerts.webhook_url", e.target.value)} />
@@ -356,7 +396,7 @@ export default function Settings() {
                 type="button"
                 onClick={() =>
                   api("/api/alerts/test", { method: "POST" })
-                    .then((res) => setMsg(Object.entries(res).map(([k, v]) => `${k === "discord" ? "Discord" : "Webhook"}: ${v ? "sent" : "failed"}`).join(" · ")))
+                    .then((res) => setMsg(Object.entries(res).map(([k, v]) => `${CHANNEL_NAMES[k] ?? k}: ${v ? "sent" : "failed"}`).join(" · ")))
                     .catch((e) => setErr(e.message))
                 }
               >
@@ -428,18 +468,29 @@ export default function Settings() {
         </div>
 
         <div className="card">
-          <h2>Live network stats</h2>
-          <div className="small muted" style={{ marginBottom: 10 }}>
-            Every 15 minutes, sends 7-day counts (repeaters, nodes, countries, links) to a stats relay for a public "live network" page.
-            Only a short key prefix and country code per node are sent, never names, positions, messages or fleet data. Ignored nodes are left out.
+          <h2>Share with meshmayhem.org</h2>
+          <div className="small muted" style={{ marginBottom: 6 }}>
+            Two optional ways to add this station to the public numbers on meshmayhem.org. Both are off until you turn them on, and neither sends names, messages, keys or positions.
           </div>
-          <div className="formgrid">
-            <Field label="Share stats"><input type="checkbox" checked={!!s.integrations.stats_push} onChange={(e) => set("integrations.stats_push", e.target.checked)} /></Field>
+          <Field label="Live activity" hint={'Every 5 minutes with radio traffic: how many packets the station radio heard, the best signal, the most hops and a short scrambled ID for each node whose advert was heard. Shown as "NOTORYX network, 24 hours".'}>
+            <input type="checkbox" checked={!!s.integrations.network_share} onChange={(e) => set("integrations.network_share", e.target.checked)} />
+          </Field>
+          <div className="small faint">
+            Goes to sentinel.meshmayhem.org, which sees your internet address. Nothing names this station or its radio. MQTT feeds and the station's own packets are not counted.
+          </div>
+          <div className="small" role="status" style={{ marginTop: 6 }}>{shareStatus(stn?.network_share, !!s.integrations.network_share, !!saved.network_share)}</div>
+
+          <div style={{ borderTop: "1px solid var(--line)", margin: "12px 0 6px" }} />
+          <Field label="7-day totals" hint="Every 15 minutes: counts of repeaters, nodes, countries and links, with a short key prefix and country code per node. Ignored nodes are left out. Shown in the live network strip.">
+            <input type="checkbox" checked={!!s.integrations.stats_push} onChange={(e) => set("integrations.stats_push", e.target.checked)} />
+          </Field>
+          <div className="formgrid" style={{ marginTop: 6 }}>
             <Field label="Relay address"><input value={s.integrations.stats_push_url} placeholder="https://stats.meshmayhem.org/v1/push" onChange={(e) => set("integrations.stats_push_url", e.target.value)} /></Field>
             <Field label="Relay token"><Secret isSet={s.integrations.stats_push_token_set} value={statsTok} onChange={setStatsTok} placeholder="24+ characters, from the relay owner" /></Field>
           </div>
+          <div className="small" role="status" style={{ marginTop: 6 }}>{totalsStatus(stn?.stats_push, !!s.integrations.stats_push, !!saved.stats_push)}</div>
           <div className="row" style={{ marginTop: 8 }}>
-            <button type="button" onClick={() => api<any>("/api/integrations/stats/push", { method: "POST" }).then((r) => setIntMsg(`Sent: ${r.sent.repeaters} repeaters, ${r.sent.nodes} nodes, ${r.sent.countries} countries, ${r.sent.links} links.`)).catch((e) => setIntMsg(e.message))}>Send now</button>
+            <button type="button" onClick={() => api<any>("/api/integrations/stats/push", { method: "POST" }).then((r) => setIntMsg(`Sent: ${r.sent.repeaters} repeaters, ${r.sent.nodes} nodes, ${r.sent.countries} countries, ${r.sent.links} links.`)).catch((e) => setIntMsg(e.message))}>Send totals now</button>
             <span className="small faint">Save first.</span>
           </div>
         </div>

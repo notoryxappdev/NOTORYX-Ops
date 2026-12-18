@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, pollWhileVisible } from "../api";
 
 type Radio = any;
 type Live = { transport: string; state: string; name?: string | null; error?: string | null };
@@ -24,8 +24,7 @@ function useLive(): [Live | null, () => void] {
   tick.current = () => api<any>("/api/station").then((s) => setLive(s.radio)).catch(() => {});
   useEffect(() => {
     tick.current();
-    const t = setInterval(() => tick.current(), 4000);
-    return () => clearInterval(t);
+    return pollWhileVisible(() => tick.current(), 4000);
   }, []);
   return [live, () => tick.current()];
 }
@@ -228,8 +227,7 @@ function ShareSection({ onError }: { onError: (m: string | null) => void }) {
   const load = () => api<any>("/api/station").then((x) => setSt(x.share)).catch(() => {});
   useEffect(() => {
     load();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
+    return pollWhileVisible(load, 5000);
   }, []);
   if (!st) return null;
   const p = port ?? st.port;

@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, clock, useApi, useLive } from "../api";
 import { useMe } from "../auth";
+import { useStickToEnd } from "../chatScroll";
+import { appendMt, type MtMsg } from "../chat";
+import { useUnread } from "../useUnread";
 
 export type Mesh = "meshcore" | "meshtastic";
 const BASE = "/api/addons/meshtastic";
@@ -100,7 +103,6 @@ export function MeshtasticNodes({ query }: { query: string }) {
   );
 }
 
-type MtMsg = { id: number; received_at: number; channel: number; from_name: string | null; from_id: string; text: string; hops: number | null; snr: number | null; sent: number };
 
 /** Meshtastic channels and their messages, with a box to send. */
 export function MeshtasticChannels() {
@@ -108,17 +110,27 @@ export function MeshtasticChannels() {
   const [sel, setSel] = useState<number | null>(null);
   const channel = sel ?? chans?.[0]?.index ?? null;
   const [msgs, setMsgs] = useState<MtMsg[]>([]);
-  const end = useRef<HTMLDivElement>(null);
 
   const load = () => {
     if (channel == null) return;
     api<MtMsg[]>(`${BASE}/messages?channel=${channel}&limit=300`).then((m) => setMsgs(m.reverse())).catch(() => {});
   };
-  useEffect(load, [channel]);
-  useLive((ev) => {
-    if (ev.type === "mt_message" && (ev as any).channel === channel) load();
+  useEffect(() => {
+    setMsgs([]);
+    load();
+  }, [channel]);
+  const keys = useMemo(() => (chans ? chans.map((c) => ({ key: `meshtastic:${c.index}`, last: c.last as number | null | undefined })) : null), [chans]);
+  const { unread, bump } = useUnread(keys, channel != null ? `meshtastic:${channel}` : null);
+  useLive((ev: any) => {
+    if (ev.type !== "mt_message") return;
+    const row = ev.message as MtMsg | undefined;
+    if (!row?.sent) bump(`meshtastic:${ev.channel}`, row?.received_at ?? Date.now() / 1000);
+    if (ev.channel !== channel) return;
+    // Add-on 0.1.7 and later send the message itself. Older ones only say that one arrived.
+    if (row && typeof row.id === "number") setMsgs((m) => appendMt(m, row));
+    else load();
   });
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [msgs.length]);
+  const chat = useStickToEnd<HTMLDivElement>(channel, msgs);
 
   const name = chans?.find((c) => c.index === channel)?.name;
   return (
@@ -135,17 +147,20 @@ export function MeshtasticChannels() {
               style={{ display: "block", width: "100%", textAlign: "left", border: 0, marginBottom: 2,
                 background: c.index === channel ? "var(--accent-bg)" : "transparent", color: c.index === channel ? "var(--accent)" : undefined }}
             >
-              <div>{c.name}</div>
+              <div style={unread(`meshtastic:${c.index}`) ? { fontWeight: 700 } : undefined}>
+                {c.name}
+                {unread(`meshtastic:${c.index}`) && <span className="unread-dot" role="img" aria-label="new messages" />}
+              </div>
               <div className="small faint">Channel {c.index}{c.primary ? " · primary" : ""}{c.messages ? ` · ${c.messages} messages` : ""}</div>
             </button>
           ))}
         </div>
         <div className="card">
           <h2>{name || "No channel"} <span className="small faint">Meshtastic</span></h2>
-          <div className="chat" aria-live="polite">
+          <div className="chat" aria-live="polite" ref={chat} tabIndex={0} aria-label={`Messages on ${name || "this channel"}`}>
             {msgs.length === 0 && <div className="empty">No messages on this channel yet. Messages show up here from the moment the station hears them.</div>}
             {msgs.map((m) => (
-              <div className="msg" key={m.id}>
+              <div className={m.sent ? "msg own" : "msg"} key={m.id}>
                 <div className="row">
                   <span className="who">{m.sent ? "This station" : m.from_name || m.from_id}</span>
                   <span className="faint small">{clock(m.received_at)}{m.hops != null ? ` · ${m.hops} hops` : ""}{m.snr != null ? ` · SNR ${m.snr}` : ""}</span>
@@ -153,9 +168,8 @@ export function MeshtasticChannels() {
                 <div>{m.text}</div>
               </div>
             ))}
-            <div ref={end} />
           </div>
-          {channel != null && <MtCompose channel={channel} name={name} onSent={load} />}
+          {channel != null && <MtCompose channel={channel} name={name} />}
         </div>
       </div>
     </>
@@ -164,7 +178,7 @@ export function MeshtasticChannels() {
 
 const MAX_BYTES = 200;
 
-function MtCompose({ channel, name, onSent }: { channel: number; name?: string; onSent: () => void }) {
+function MtCompose({ channel, name }: { channel: number; name?: string }) {
   const me = useMe();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -180,7 +194,7 @@ function MtCompose({ channel, name, onSent }: { channel: number; name?: string; 
         setBusy(true);
         setNote(null);
         api(`${BASE}/send`, { method: "POST", body: { channel, text: text.trim() } })
-          .then(() => (setText(""), setNote({ ok: true, text: "Sent." }), onSent()))
+          .then(() => (setText(""), setNote({ ok: true, text: "Sent." })))
           .catch((err) => setNote({ ok: false, text: err.message }))
           .finally(() => setBusy(false));
       }}

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "notoryx-ops-meshtastic"
-version = "0.1.6"
+version = "0.1.7"
 description = "Meshtastic add-on for NOTORYX Ops: remote admin, templates, compliance checks and a MeshCore bridge"
 readme = "README.md"
 license = "GPL-3.0-only"

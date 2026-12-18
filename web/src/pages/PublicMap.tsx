@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { GeoJSONSource, Map as MlMap } from "maplibre-gl";
 import MapView, { fitTo } from "../components/MapView";
-import { api } from "../api";
+import { api, pollWhileVisible } from "../api";
 import { currentTheme, nodeColor, onTheme } from "../themes";
 
 /** Read-only map for anyone: repeaters (and companions if the station allows), positions rounded. */
@@ -16,8 +16,7 @@ export default function PublicMap() {
   useEffect(() => {
     const load = () => api("/api/public/map").then((d) => (setData(d), setErr(""))).catch((e) => setErr(e.message));
     load();
-    const t = setInterval(load, 60000);
-    return () => clearInterval(t);
+    return pollWhileVisible(load, 60000);
   }, []);
 
   useEffect(() => {

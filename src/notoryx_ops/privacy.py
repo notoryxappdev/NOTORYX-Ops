@@ -28,8 +28,8 @@ class Flow:
 
 
 FLOWS: tuple[Flow, ...] = (
-    Flow("alerts", "Alerts to Discord or a webhook", "Alert text: repeater names, battery, how long a node has been quiet.",
-         True, ("alerts",), lambda c: bool(c.discord_webhook or c.webhook_url), "Settings › Alerts"),
+    Flow("alerts", "Alerts to Discord, ntfy or a webhook", "Alert text: repeater names, battery, how long a node has been quiet.",
+         True, ("alerts",), lambda c: bool(c.discord_webhook or c.ntfy_url or c.webhook_url), "Settings › Alerts"),
     Flow("mqtt_in", "MQTT observer feeds", "A sign-in to each broker you add. Packets only come in; nothing is published.",
          False, ("mqtt_ingest",), lambda c: bool(c.mqtt), "Settings › MQTT brokers"),
     Flow("corescope_in", "CoreScope servers", "Reads each CoreScope server you add: its live feed, recent packets and "
@@ -39,8 +39,17 @@ FLOWS: tuple[Flow, ...] = (
          True, ("integrations",), lambda c: c.ha_enabled, "Settings › Home Assistant"),
     Flow("postgres", "PostgreSQL archive", "Copies of packets, messages, fleet history and alerts to your database.",
          True, ("integrations",), lambda c: c.pg_enabled, "Settings › PostgreSQL archive"),
-    Flow("stats_push", "Live network stats", "Counts and short node ids every 15 minutes. No names, messages or positions.",
-         True, ("netstats",), lambda c: c.stats_push_enabled, "Settings › Live network stats"),
+    Flow("stats_push", "meshmayhem.org: 7-day totals", "Counts and short node ids every 15 minutes. No names, messages or positions.",
+         True, ("netstats",), lambda c: c.stats_push_enabled, "Settings › Share with meshmayhem.org"),
+    Flow("network_share", "meshmayhem.org: live activity",
+         "Every 5 minutes: packets heard, best signal, most hops and short scrambled node ids. No names, messages, "
+         "keys or positions.",
+         True, ("netshare",), lambda c: c.network_share_enabled, "Settings › Share with meshmayhem.org"),
+    Flow("linked", "Linked stations",
+         "Every 15 minutes: your fleet's repeater names and keys, battery, forecast, clock, firmware and check times, "
+         "to stations that hold your group code. Encrypted on this computer first, so the relay can't read it. "
+         "No passwords, channel keys, positions, notes or messages.",
+         True, ("linked",), lambda c: c.linked_enabled and bool(c.linked_code), "Linked stations page"),
     Flow("public_map", "Public map", "Repeater names and rounded positions to anyone who opens /public.",
          True, (), lambda c: c.public_map, "Settings › Public map"),
     Flow("share", "Radio sharing", "Lets one app on your network use the station radio over TCP.",

@@ -85,7 +85,7 @@ class RadioShare:
             log.info("sharing the radio on port %s", self.cfg.share_port)
         except OSError as exc:
             why = exc.strerror or str(exc)
-            if exc.errno in (48, 98):  # address already in use (macOS, Linux)
+            if exc.errno in (48, 98, 10048):  # address already in use (macOS, Linux, Windows)
                 why = "another program is using it"
                 if self.cfg.share_port == 5000:
                     why += " (on a Mac that is usually AirPlay Receiver)"

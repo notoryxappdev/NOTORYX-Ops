@@ -1,44 +1,57 @@
+import { Suspense, useEffect, useRef, useState } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
-import { useEffect, useState } from "react";
 import { useApi, useConnected, useLive } from "./api";
 import { LookButton } from "./components/ThemePicker";
-import LiveMap from "./pages/LiveMap";
-import Packets from "./pages/Packets";
-import Nodes from "./pages/Nodes";
-import Channels from "./pages/Channels";
-import Messages from "./pages/Messages";
-import Fleet from "./pages/Fleet";
-import Observers from "./pages/Observers";
-import Coverage from "./pages/Coverage";
-import Analytics from "./pages/Analytics";
-import Alerts from "./pages/Alerts";
-import Station from "./pages/Station";
-import Settings from "./pages/Settings";
+import HealthBanner from "./components/HealthBanner";
+import DarkBanner from "./components/DarkBanner";
+import SosAlarm from "./components/SosAlarm";
+import NavIcon from "./components/NavIcon";
+import SetupWizard, { setupDone } from "./components/SetupWizard";
 import Login from "./pages/Login";
-import Field from "./pages/Field";
+// Survey mode must open with no signal, and the offline copy only keeps files already loaded,
+// so Survey stays in the main bundle. Every other page loads when it is first opened.
 import Survey from "./pages/Survey";
-import PublicMap from "./pages/PublicMap";
-import Reach from "./pages/Reach";
-import Kiosk, { batteryPercent } from "./pages/Kiosk";
+import { batteryPercent } from "./battery";
 import { signOut, useMe } from "./auth";
+import { lazyPage } from "./lazyPage";
+const LiveMap = lazyPage(() => import("./pages/LiveMap"));
+const Packets = lazyPage(() => import("./pages/Packets"));
+const Nodes = lazyPage(() => import("./pages/Nodes"));
+const Channels = lazyPage(() => import("./pages/Channels"));
+const Messages = lazyPage(() => import("./pages/Messages"));
+const Fleet = lazyPage(() => import("./pages/Fleet"));
+const Linked = lazyPage(() => import("./pages/Linked"));
+const Observers = lazyPage(() => import("./pages/Observers"));
+const Coverage = lazyPage(() => import("./pages/Coverage"));
+const Analytics = lazyPage(() => import("./pages/Analytics"));
+const Alerts = lazyPage(() => import("./pages/Alerts"));
+const Station = lazyPage(() => import("./pages/Station"));
+const Settings = lazyPage(() => import("./pages/Settings"));
+const Field = lazyPage(() => import("./pages/Field"));
+const PublicMap = lazyPage(() => import("./pages/PublicMap"));
+const Reach = lazyPage(() => import("./pages/Reach"));
+const Doctor = lazyPage(() => import("./pages/Doctor"));
+const Links = lazyPage(() => import("./pages/Links"));
+const Kiosk = lazyPage(() => import("./pages/Kiosk"));
 
 const NAV: [string, [string, string][]][] = [
   ["Live", [["/", "Live map"], ["/packets", "Packets"], ["/nodes", "Nodes"], ["/channels", "Channels"], ["/messages", "Messages"]]],
-  ["Network", [["/observers", "Observers"], ["/coverage", "Coverage"], ["/analytics", "Analytics"], ["/reach", "Reach"], ["/field", "Field work"]]],
-  ["Fleet", [["/fleet", "My fleet"], ["/alerts", "Alerts"]]],
+  ["Network", [["/doctor", "Mesh Doctor"], ["/links", "Link map"], ["/observers", "Observers"], ["/coverage", "Coverage"], ["/analytics", "Analytics"], ["/reach", "Reach"], ["/field", "Field work"]]],
+  ["Fleet", [["/fleet", "My fleet"], ["/linked", "Linked stations"], ["/alerts", "Alerts"]]],
   ["System", [["/station", "Station"], ["/kiosk", "Kiosk screen"], ["/settings", "Settings"]]],
 ];
 
 export default function App() {
   const loc = useLocation();
   const me = useMe();
-  if (loc.pathname === "/public") return <PublicMap />;
+  if (loc.pathname === "/public") return <Suspense fallback={<PageLoading />}><PublicMap /></Suspense>;
   // Survey mode must open with no signal, when the station can't say who is signed in.
   if (loc.pathname === "/survey") return me?.accounts_on && !me.user ? <Login publicMap={false} /> : <Survey />;
   if (!me) return <div className="empty" style={{ padding: 24 }}>Loading…</div>;
   if (me.accounts_on && !me.user) return <Login publicMap={me.public_map} />;
-  if (loc.pathname === "/kiosk") return <Kiosk />;
-  return <Dashboard />;
+  // The SOS alarm sits above every signed-in page, the kiosk screen included.
+  if (loc.pathname === "/kiosk") return <><SosAlarm /><Suspense fallback={<PageLoading />}><Kiosk /></Suspense></>;
+  return <><SosAlarm /><Dashboard /></>;
 }
 
 function Dashboard() {
@@ -52,8 +65,23 @@ function Dashboard() {
   const battery = batteryPercent(health?.battery_mv);
   const { data: upd } = useApi<any>(me?.is_admin ? "/api/updates" : null, 6 * 3600 * 1000);
   const update = upd?.newer ? upd.latest?.version : null;
+  const addonUpdates = ((upd?.addons || []) as any[]).filter((a) => a.newer).length;
+  const updateText = update ? `Version ${update} is ready` : addonUpdates ? `${addonUpdates} add-on update${addonUpdates > 1 ? "s" : ""}` : null;
+  const [wizard, setWizard] = useState(false);
+  const asked = useRef(false);
+  // A brand-new station (no radio, no feeds) opens the setup guide once. Station › Setup guide opens it again.
+  useEffect(() => {
+    if (asked.current || !info || !me) return;
+    asked.current = true;
+    if (me.is_admin && !setupDone() && !info.demo && info.radio?.transport === "none" && (info.mqtt || []).length === 0) setWizard(true);
+  }, [info, me]);
+  useEffect(() => {
+    const open = () => setWizard(true);
+    window.addEventListener("notoryx-setup", open);
+    return () => window.removeEventListener("notoryx-setup", open);
+  }, []);
   const loc = useLocation();
-  const full = loc.pathname === "/" || loc.pathname === "/coverage";
+  const full = loc.pathname === "/" || loc.pathname === "/coverage" || loc.pathname === "/links";
   return (
     <div className="shell">
       <nav className="side" aria-label="Pages">
@@ -66,9 +94,11 @@ function Dashboard() {
             <div className="navhead" id={`nav-${group}`}>{group}</div>
             {items.map(([to, label]) => (
               <NavLink key={to} to={to} end={to === "/"}>
+                <NavIcon to={to} />
                 {label}
                 {to === "/alerts" && open && open.length > 0 && <span className="count pill warn">{open.length}</span>}
                 {to === "/messages" && unread > 0 && <span className="count pill warn" aria-label={`${unread} unread`}>{unread}</span>}
+                {to === "/settings" && updateText && <span className="count update-dot" role="img" aria-label="Update available" />}
               </NavLink>
             ))}
           </div>
@@ -84,10 +114,22 @@ function Dashboard() {
           </div>
         )}
         <div className="foot">
+          {updateText && (
+            <NavLink to="/settings#set-updates" className="update-badge" title="Open Settings to install it">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M8 11.5v-6M5.2 7.8 8 5l2.8 2.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>
+                <strong>Update available</strong>
+                <small>{updateText}</small>
+              </span>
+            </NavLink>
+          )}
           <LookButton />
           <div style={{ marginTop: 8 }}>{info?.name || "Station"}</div>
           <div>
-            <span className="dot" style={{ background: live ? "var(--ok)" : "var(--bad)" }} />
+            <span className={live ? "dot live" : "dot"} style={{ background: live ? "var(--ok)" : "var(--bad)" }} />
             {live ? "Live" : "Reconnecting"}
             {info?.demo ? " · demo data" : ""}
           </div>
@@ -99,7 +141,6 @@ function Dashboard() {
           )}
           <div>
             v{info?.version || ""}
-            {update && <> · <NavLink to="/settings" className="inline-link">{update} is out</NavLink></>}
           </div>
           {me?.user && (
             <div className="row" style={{ marginTop: 6 }}>
@@ -110,6 +151,9 @@ function Dashboard() {
         </div>
       </nav>
       <main className={full ? "main full" : "main"}>
+        <DarkBanner />
+        <HealthBanner />
+        <Suspense fallback={<PageLoading />}>
         <Routes>
           <Route path="/" element={<LiveMap />} />
           <Route path="/packets" element={<Packets />} />
@@ -117,17 +161,22 @@ function Dashboard() {
           <Route path="/channels" element={<Channels />} />
           <Route path="/messages" element={<Messages />} />
           <Route path="/fleet" element={<Fleet />} />
+          <Route path="/linked" element={<Linked />} />
           <Route path="/observers" element={<Observers />} />
           <Route path="/coverage" element={<Coverage />} />
           <Route path="/field" element={<Field />} />
           <Route path="/reach" element={<Reach />} />
+          <Route path="/doctor" element={<Doctor />} />
+          <Route path="/links" element={<Links />} />
           <Route path="/analytics" element={<Analytics />} />
           <Route path="/alerts" element={<Alerts />} />
           <Route path="/station" element={<Station />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<div className="empty">That page doesn't exist.</div>} />
         </Routes>
+        </Suspense>
       </main>
+      {wizard && <SetupWizard onClose={() => setWizard(false)} />}
     </div>
   );
 }
@@ -143,4 +192,9 @@ function useUnreadDms(): number {
     if ((ev.type === "dm" || ev.type === "dm_read") && typeof ev.unread === "number") setN(ev.unread as number);
   });
   return n;
+}
+
+/** Shown for the moment a page's code is loading. Kept quiet so fast loads don't flash. */
+function PageLoading() {
+  return <div className="empty page-loading" role="status" aria-live="polite">Loading…</div>;
 }

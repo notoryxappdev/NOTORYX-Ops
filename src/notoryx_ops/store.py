@@ -12,7 +12,9 @@ from typing import Any
 
 from .decoder import valid_position
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+# How long a sent channel message waits to be matched with the copy a repeater passes back.
+SENT_MATCH_WINDOW_S = 600.0
 
 # SQL conditions that leave out nodes on the ignore list. A packet without a node key
 # (anything but an advert) can't be tied to one node, so it always stays.
@@ -81,7 +83,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   last_advert REAL,
   adverts INTEGER NOT NULL DEFAULT 0,
   best_snr REAL,
-  direct_observers TEXT NOT NULL DEFAULT '[]'
+  direct_observers TEXT NOT NULL DEFAULT '[]',
+  clock_offset_s REAL
 );
 CREATE INDEX IF NOT EXISTS nodes_prefix ON nodes(prefix);
 
@@ -106,6 +109,18 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_time ON messages(received_at);
 
+-- Channel messages this station sent. heard_at and packet_hash fill in when a repeater passes one back.
+CREATE TABLE IF NOT EXISTS sent_messages (
+  id INTEGER PRIMARY KEY,
+  sent_at REAL NOT NULL,
+  channel TEXT NOT NULL,
+  text TEXT NOT NULL,
+  sender TEXT,
+  heard_at REAL,
+  packet_hash TEXT
+);
+CREATE INDEX IF NOT EXISTS sent_messages_time ON sent_messages(sent_at);
+
 CREATE TABLE IF NOT EXISTS repeaters (
   id INTEGER PRIMARY KEY,
   public_key TEXT UNIQUE NOT NULL,
@@ -114,7 +129,8 @@ CREATE TABLE IF NOT EXISTS repeaters (
   notes TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1,
   watch_only INTEGER NOT NULL DEFAULT 0,
-  added_at REAL NOT NULL
+  added_at REAL NOT NULL,
+  battery_type TEXT NOT NULL DEFAULT 'liion'
 );
 
 CREATE TABLE IF NOT EXISTS repeater_status (
@@ -185,6 +201,12 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
+        # WAL makes NORMAL safe against corruption; it only skips a disk flush per write, which matters on a Pi.
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute("PRAGMA temp_store=MEMORY")
+        self.db.execute("PRAGMA cache_size=-16000")  # 16 MB page cache
+        self.db.execute("PRAGMA busy_timeout=5000")
+        self.maintained_at = 0.0
         self._add_missing_columns()
         self.db.executescript(SCHEMA)
         self._migrate()
@@ -200,17 +222,22 @@ class Store:
             if "last_advert" not in cols:
                 self.db.execute("ALTER TABLE nodes ADD COLUMN last_advert REAL")
                 self.db.execute("UPDATE nodes SET last_advert = last_seen")
+            if "clock_offset_s" not in cols:
+                self.db.execute("ALTER TABLE nodes ADD COLUMN clock_offset_s REAL")
         if "repeaters" in tables:
             cols = {r[1] for r in self.db.execute("PRAGMA table_info(repeaters)")}
             if "watch_only" not in cols:
                 self.db.execute("ALTER TABLE repeaters ADD COLUMN watch_only INTEGER NOT NULL DEFAULT 0")
+            if "battery_type" not in cols:
+                self.db.execute("ALTER TABLE repeaters ADD COLUMN battery_type TEXT NOT NULL DEFAULT 'liion'")
 
     def _migrate(self) -> None:
         """Record the schema version. Each step brings a database up from the version before it.
 
         1 -> 2: the ignored_nodes table, which the schema script above already created.
         2 -> 3: the node_telemetry table, which the schema script above already created.
-        3 -> 4: the dms table (direct messages), which the schema script above already created.
+        3 -> 4: nodes.clock_offset_s and repeaters.battery_type, added by _add_missing_columns.
+        4 -> 5: the dms table (direct messages), which the schema script above already created.
         """
         row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         have = int(row[0]) if row else 0
@@ -281,8 +308,11 @@ class Store:
 
     def recent_packets(self, limit=200, before: float | None = None, ptype: str | None = None,
                        observer: str | None = None, since: float | None = None,
-                       hide_ignored: bool = True) -> list[dict[str, Any]]:
+                       hide_ignored: bool = True, phash: str | None = None) -> list[dict[str, Any]]:
         where, args = [], []
+        if phash:
+            where.append("hash = ?")
+            args.append(phash.lower())
         if hide_ignored:
             where.append(PKT_NOT_IGNORED)
         if before:
@@ -307,15 +337,112 @@ class Store:
             r["path"] = json.loads(r["path"])
         return rows
 
-    def prune(self, packet_days: int, history_days: int) -> None:
+    def node_packets(self, public_key: str, since: float, limit: int = 8, scan: int = 4000) -> list[dict[str, Any]]:
+        """The latest packets heard from a node or passed on by it, newest first, one row per packet.
+
+        Only an advert names its sender by full key. Everything else carries short hashes, so a match on those
+        means "this node or another one that shares the hash"; the caller says how many nodes share it.
+        "from" = the node's own advert or a sender hash that fits its key; "through" = a hop hash that fits.
+        """
+        key = public_key.lower()
+        rows = self.q(
+            "SELECT id, hash, received_at, ptype, route, hops, path, snr, rssi, observer, node_key, src_hash, summary"
+            f" FROM packets WHERE received_at >= ? AND {PKT_NOT_IGNORED}"
+            " AND (node_key = ? OR src_hash = ? OR path LIKE ?) ORDER BY received_at DESC LIMIT ?",
+            (since, key, key[:2], f'%"{key[:2]}%', scan),
+        )
+        out: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            path = json.loads(r["path"])
+            if r["node_key"] == key or (r["node_key"] is None and r["src_hash"] == key[:2]):
+                role = "from"
+            elif any(h and key.startswith(h.lower()) for h in path):
+                role = "through"
+            else:
+                continue  # the LIKE matched a longer hash that belongs to another node
+            seen = out.get(r["hash"])
+            if seen:
+                seen["copies"] += 1
+                continue
+            if len(out) >= limit:
+                continue
+            r["path"] = path
+            r["role"] = role
+            r["copies"] = 1
+            del r["node_key"]
+            out[r["hash"]] = r
+        return list(out.values())
+
+    def prune(self, packet_days: int, history_days: int, batch: int = 5000) -> int:
+        """Drop rows older than the retention settings, a batch at a time so pages never wait long.
+
+        Returns how many rows went."""
         now = time.time()
-        self.x("DELETE FROM packets WHERE received_at < ?", (now - packet_days * 86400,))
-        self.x("DELETE FROM messages WHERE received_at < ?", (now - packet_days * 86400,))
-        self.x("DELETE FROM repeater_status WHERE polled_at < ?", (now - history_days * 86400,))
-        self.x("DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?", (now - history_days * 86400,))
+        jobs = [
+            ("packets", "received_at < ?", now - packet_days * 86400),
+            ("messages", "received_at < ?", now - packet_days * 86400),
+            ("sent_messages", "sent_at < ?", now - packet_days * 86400),
+            ("repeater_status", "polled_at < ?", now - history_days * 86400),
+            ("alerts", "resolved_at IS NOT NULL AND resolved_at < ?", now - history_days * 86400),
+        ]
+        gone = 0
+        for table, where, cutoff in jobs:
+            while True:
+                n = self.x(f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {where} LIMIT ?)",
+                           (cutoff, batch))
+                gone += n
+                if n < batch:
+                    break
+        return gone
+
+    def storage(self) -> dict[str, Any]:
+        """How much room the history takes and how much of it is reusable free space."""
+        def size(p: str) -> int:
+            try:
+                return os.path.getsize(p)
+            except OSError:
+                return 0
+
+        with self._lock:
+            page = self.db.execute("PRAGMA page_size").fetchone()[0]
+            free = self.db.execute("PRAGMA freelist_count").fetchone()[0] * page
+        oldest = self.one("SELECT MIN(received_at) t FROM packets")
+        return {
+            "path": self.path,
+            "db_bytes": size(self.path) if self.path != ":memory:" else 0,
+            "wal_bytes": size(self.path + "-wal") if self.path != ":memory:" else 0,
+            "free_bytes": free,
+            "packets": self.one("SELECT COUNT(*) n FROM packets")["n"],
+            "messages": self.one("SELECT COUNT(*) n FROM messages")["n"],
+            "nodes": self.one("SELECT COUNT(*) n FROM nodes")["n"],
+            "oldest_packet": oldest["t"] if oldest else None,
+            "maintained_at": self.maintained_at or None,
+        }
+
+    def maintain(self, force: bool = False) -> dict[str, Any]:
+        """Tidy the database: fold the write log back in, refresh query plans, and give free space back to the
+        disk when a lot of it piled up. Cheap unless it compacts; runs at most once a day unless forced."""
+        now = time.time()
+        if not force and now - self.maintained_at < 86400:
+            return {"ran": False}
+        info = self.storage()
+        compacted = False
+        with self._lock:
+            self.db.execute("PRAGMA optimize")
+            if self.path != ":memory:" and (force or (info["free_bytes"] > 50 << 20
+                                                       and info["free_bytes"] > info["db_bytes"] * 0.25)):
+                self.db.execute("VACUUM")
+                compacted = True
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.maintained_at = now
+        after = self.storage()
+        return {"ran": True, "compacted": compacted, "freed_bytes": max(0, info["db_bytes"] + info["wal_bytes"]
+                                                                       - after["db_bytes"] - after["wal_bytes"])}
 
     # ---- nodes ---------------------------------------------------------
-    def upsert_node(self, key: str, name, node_type, lat, lon, advert_ts, now, snr, direct_observer=None):
+    def upsert_node(self, key: str, name, node_type, lat, lon, advert_ts, now, snr, direct_observer=None,
+                    clock_offset=None):
+        """clock_offset is the advert's own timestamp minus the time it was heard, for adverts heard live."""
         if not valid_position(lat, lon):
             lat = lon = None
         cur = self.one("SELECT * FROM nodes WHERE public_key = ?", (key,))
@@ -323,8 +450,9 @@ class Store:
             obs = [direct_observer] if direct_observer else []
             self.x(
                 "INSERT INTO nodes(public_key, prefix, name, node_type, lat, lon, first_seen, last_seen,"
-                " advert_ts, last_advert, adverts, best_snr, direct_observers) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)",
-                (key, key[:2], name, node_type, lat, lon, now, now, advert_ts, now, snr, json.dumps(obs)),
+                " advert_ts, last_advert, adverts, best_snr, direct_observers, clock_offset_s)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                (key, key[:2], name, node_type, lat, lon, now, now, advert_ts, now, snr, json.dumps(obs), clock_offset),
             )
             return
         obs = json.loads(cur["direct_observers"])
@@ -337,8 +465,9 @@ class Store:
             "UPDATE nodes SET name = COALESCE(?, name), node_type = COALESCE(?, node_type),"
             " lat = COALESCE(?, lat), lon = COALESCE(?, lon), last_seen = MAX(last_seen, ?),"
             " last_advert = MAX(COALESCE(last_advert, 0), ?), advert_ts = MAX(COALESCE(advert_ts,0), ?),"
-            " adverts = adverts + 1, best_snr = ?, direct_observers = ? WHERE public_key = ?",
-            (name, node_type, lat, lon, now, now, advert_ts or 0, best, json.dumps(obs), key),
+            " adverts = adverts + 1, best_snr = ?, direct_observers = ?,"
+            " clock_offset_s = COALESCE(?, clock_offset_s) WHERE public_key = ?",
+            (name, node_type, lat, lon, now, now, advert_ts or 0, best, json.dumps(obs), clock_offset, key),
         )
 
     def seed_node(self, key: str, name, node_type, lat, lon, seen: float) -> bool:
@@ -434,6 +563,53 @@ class Store:
                 (packet_hash, now, channel, sender, text, sent_ts, hops),
             )
             return cur.rowcount > 0
+
+    def add_sent(self, now: float, channel: str, text: str, sender: str | None) -> int:
+        """Remember a channel message this station just sent, so the chat can show it straight away."""
+        return self.ins("INSERT INTO sent_messages(sent_at, channel, text, sender) VALUES (?,?,?,?)",
+                        (now, channel, text, sender))
+
+    def match_sent(self, channel: str, sender: str | None, text: str, packet_hash: str, now: float,
+                   window_s: float = SENT_MATCH_WINDOW_S) -> int | None:
+        """A message was just heard. If it is one this station sent and has not heard back yet, mark it heard.
+
+        The oldest waiting message with the same channel and text wins. When both sender names are known they
+        must match, so someone else saying the same thing is not taken for this station."""
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT id, sender FROM sent_messages WHERE heard_at IS NULL AND channel = ? AND text = ?"
+                " AND sent_at >= ? AND sent_at <= ? ORDER BY sent_at", (channel, text, now - window_s, now + 5),
+            ).fetchall()
+            for row in rows:
+                if row["sender"] and sender and row["sender"] != sender:
+                    continue
+                self.db.execute("UPDATE sent_messages SET heard_at = ?, packet_hash = ? WHERE id = ?",
+                                (now, packet_hash, row["id"]))
+                return row["id"]
+        return None
+
+    def sent_for(self, hashes: list[str]) -> dict[str, int]:
+        """packet hash -> sent message id, for the heard messages that this station sent."""
+        if not hashes:
+            return {}
+        marks = ",".join("?" * len(hashes))
+        return {r["packet_hash"]: r["id"] for r in self.q(
+            f"SELECT id, packet_hash FROM sent_messages WHERE packet_hash IN ({marks})", hashes)}
+
+    def waiting_sent(self, channel: str | None, since: float) -> list[dict[str, Any]]:
+        """Sent messages that no repeater has passed back yet."""
+        if channel:
+            return self.q("SELECT * FROM sent_messages WHERE heard_at IS NULL AND channel = ? AND sent_at >= ?"
+                          " ORDER BY sent_at", (channel, since))
+        return self.q("SELECT * FROM sent_messages WHERE heard_at IS NULL AND sent_at >= ? ORDER BY sent_at", (since,))
+
+    def copies(self, hashes: list[str]) -> dict[str, int]:
+        """How many times each packet was heard (each repeater that passed it on is one copy)."""
+        if not hashes:
+            return {}
+        marks = ",".join("?" * len(hashes))
+        return {r["hash"]: r["n"] for r in self.q(
+            f"SELECT hash, COUNT(*) AS n FROM packets WHERE hash IN ({marks}) GROUP BY hash", hashes)}
 
     # ---- fleet ---------------------------------------------------------
     def repeaters(self, include_password=False) -> list[dict[str, Any]]:

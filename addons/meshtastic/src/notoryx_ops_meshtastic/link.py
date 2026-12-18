@@ -187,7 +187,11 @@ class MeshtasticLink:
             out.append({"index": ch.index, "name": name, "primary": role == 1})
         return out
 
+    is_dark = staticmethod(lambda: False)  # set by the add-on: true while the station is dark
+
     def send_text(self, text: str, channel_index: int) -> None:
+        if self.is_dark():
+            raise RuntimeError("The station is dark, so it isn't transmitting. An admin can turn that off with Go live.")
         if not self.connected:
             raise RuntimeError("The Meshtastic radio isn't connected.")
         self.iface.sendText(text, channelIndex=int(channel_index))

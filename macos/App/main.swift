@@ -22,7 +22,9 @@ func findPython() -> String? {
         "/usr/bin/python3",
     ]
     for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
-        if run(c, ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"]).status == 0 {
+        // -I keeps the user's own Python add-ins out of it. One of those can point at a folder such as
+        // the Desktop, and macOS then asks for access to that folder in this app's name.
+        if run(c, ["-I", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"]).status == 0 {
             return c
         }
     }
@@ -56,8 +58,25 @@ func stopProcess(_ p: Process, seconds: Double = 8) {
     }
 }
 
+/// Keeps the station log from growing without end. When the file passes `limit` bytes it becomes
+/// station.log.1 (and the one before it station.log.2, up to `keep` old files); the oldest is dropped.
+/// Runs when the app starts, before the station opens the log.
+func rotateLog(_ url: URL, limit: Int = 2_000_000, keep: Int = 2) {
+    let fm = FileManager.default
+    guard let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber, size.intValue > limit else { return }
+    func old(_ n: Int) -> URL { URL(fileURLWithPath: url.path + ".\(n)") }
+    try? fm.removeItem(at: old(keep))
+    if keep > 1 {
+        for n in stride(from: keep - 1, through: 1, by: -1) where fm.fileExists(atPath: old(n).path) {
+            try? fm.moveItem(at: old(n), to: old(n + 1))
+        }
+    }
+    try? fm.moveItem(at: url, to: old(1))
+}
+
 func openLog() -> FileHandle? {
     try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+    rotateLog(logURL)
     if !FileManager.default.fileExists(atPath: logURL.path) {
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
     }
@@ -102,11 +121,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     /// Set by Stop Station so any exit code counts as a clean stop.
     var stopRequested = false
     var quitting = false
+    /// When the station last stopped on its own; three in ten minutes means something is really wrong.
+    var autoRestarts: [Date] = []
+    /// Why the app restarted the station, handed to the station so it shows up in its health banner.
+    var restartReason: String?
+    /// True once the station has answered after a start; the watchdog only checks a running station.
+    var stationUp = false
+    var missedChecks = 0
+    var watchdog: Timer?
+    /// Set when the watchdog stops a hung station, so even a clean exit counts as a restart.
+    var watchdogKill = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
         buildWindow()
         DispatchQueue.global(qos: .userInitiated).async { self.startStation() }
+        startWatchdog()
+    }
+
+    /// Every 30 s: a station that is running but stopped answering for two minutes is restarted.
+    func startWatchdog() {
+        watchdog = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self = self, self.stationUp, !self.quitting, let p = self.station, p.isRunning else {
+                self?.missedChecks = 0
+                return
+            }
+            DispatchQueue.global(qos: .utility).async {
+                let ok = self.stationAnswers()
+                DispatchQueue.main.async {
+                    self.missedChecks = ok ? 0 : self.missedChecks + 1
+                    if self.missedChecks >= 4, let p = self.station, p.isRunning {
+                        self.missedChecks = 0
+                        self.stationUp = false
+                        self.restartReason = "The station stopped answering for 2 minutes, so the app restarted it."
+                        self.watchdogKill = true
+                        DispatchQueue.global(qos: .userInitiated).async { stopProcess(p) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The station stopped without being asked. Start it again quietly, unless it keeps happening.
+    func stationDied(_ code: Int32) {
+        let now = Date()
+        autoRestarts = autoRestarts.filter { now.timeIntervalSince($0) < 600 }
+        let reason = restartReason ?? "The station stopped unexpectedly (code \(code)), so the app restarted it."
+        if autoRestarts.count >= 3 {
+            restartReason = nil
+            return fail("The station stopped unexpectedly (code \(code)) and keeps stopping. Details are in the log.",
+                        showLog: true, restart: true)
+        }
+        autoRestarts.append(now)
+        restartReason = reason
+        setStatus("The station stopped. Starting it again…")
+        station = nil
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 2) { self.startStation() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -231,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             if !ready {
                 setStatus("Setting up NOTORYX Ops. The first start takes about a minute…")
                 try? FileManager.default.removeItem(at: venvDir)
-                guard run(python, ["-m", "venv", venvDir.path], log: log).status == 0,
+                guard run(python, ["-I", "-m", "venv", venvDir.path], log: log).status == 0,
                       run(pip, pipArgs, log: log).status == 0
                 else {
                     return fail("Setting up the station failed. Details are in the log.", showLog: true)
@@ -253,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
 
         let py = venvDir.appendingPathComponent("bin/python").path
-        let portOut = run(py, ["-c", "from notoryx_ops import config; print(config.load().port)"])
+        let portOut = run(py, ["-I", "-c", "from notoryx_ops import config; print(config.load().port)"])
         port = Int(portOut.out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 8484
 
         if !stationAnswers() {
@@ -263,18 +333,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             let p = Process()
             p.executableURL = venvDir.appendingPathComponent("bin/notoryx-ops")
             p.arguments = ["--config", configURL.path, "run"]
+            if let why = restartReason {
+                var env = ProcessInfo.processInfo.environment
+                env["NOTORYX_OPS_RESTART_REASON"] = why
+                p.environment = env
+                restartReason = nil
+            }
             p.standardOutput = log
             p.standardError = log
             p.terminationHandler = { [weak self] proc in
                 guard let self = self, !self.quitting else { return }
-                if self.stopRequested || proc.terminationStatus == 0 {
+                self.stationUp = false
+                if self.watchdogKill {
+                    self.watchdogKill = false
+                    DispatchQueue.main.async { self.stationDied(proc.terminationStatus) }
+                } else if self.stopRequested || proc.terminationStatus == 0 {
                     self.stopRequested = false
                     self.stopped()  // Stop station on the Station page, or a clean exit
                 } else if proc.terminationStatus == 75 {
                     self.restartStation(nil)  // the dashboard asked for a restart, e.g. after adding an add-on
                 } else {
-                    self.fail("The station stopped unexpectedly (code \(proc.terminationStatus)). Details are in the log.",
-                              showLog: true, restart: true)
+                    DispatchQueue.main.async { self.stationDied(proc.terminationStatus) }
                 }
             }
             do { try p.run() } catch { return fail("Couldn't start the station: \(error.localizedDescription)") }
@@ -286,6 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
         }
         guard stationAnswers() else { return fail("The station didn't answer. Details are in the log.", showLog: true, restart: true) }
+        stationUp = true
         DispatchQueue.main.async { self.loadDashboard() }
     }
 
@@ -388,6 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     @objc func restartStation(_ sender: Any?) {
+        stationUp = false
         quitting = true
         if let p = station, p.isRunning {
             stopProcess(p)
@@ -579,8 +660,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         sub("Help", [
             // The public copy on the releases repo; copy docs/USER_GUIDE.md there when it changes.
-            link("\(appName) User Guide", "https://github.com/TheLogsAreScreaming/NOTORYX-Ops-Releases/blob/main/USER_GUIDE.md"),
-            link("Release Notes", "https://github.com/TheLogsAreScreaming/NOTORYX-Ops-Releases/releases"),
+            link("\(appName) User Guide", "https://github.com/notoryxappdev/NOTORYX-Ops-Releases/blob/main/USER_GUIDE.md"),
+            link("Release Notes", "https://github.com/notoryxappdev/NOTORYX-Ops-Releases/releases"),
             .separator(),
             item("Show Station Log", #selector(showLog(_:)), target: self),
         ])

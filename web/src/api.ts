@@ -113,10 +113,44 @@ export function useApi<T>(path: string | null, everyMs = 0): { data: T | null; e
   }, [path, tick]);
   useEffect(() => {
     if (!everyMs) return;
-    const t = setInterval(reload, everyMs);
-    return () => clearInterval(t);
+    return pollWhileVisible(reload, everyMs);
   }, [everyMs, reload]);
   return { data, error, reload };
+}
+
+/**
+ * Call `tick` every `everyMs` while the page is on screen. A hidden tab stops polling, which saves
+ * the station's CPU and a phone's battery, and catches up with one call as soon as it is shown again
+ * if a poll was missed. Returns a function that stops it.
+ */
+export function pollWhileVisible(tick: () => void, everyMs: number, doc: Document = document): () => void {
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let last = Date.now();
+  const run = () => {
+    last = Date.now();
+    tick();
+  };
+  const start = () => {
+    if (timer === null) timer = setInterval(run, everyMs);
+  };
+  const stop = () => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+  };
+  const onVisibility = () => {
+    if (doc.visibilityState === "hidden") {
+      stop();
+      return;
+    }
+    if (Date.now() - last >= everyMs) run();
+    start();
+  };
+  if (doc.visibilityState !== "hidden") start();
+  doc.addEventListener("visibilitychange", onVisibility);
+  return () => {
+    stop();
+    doc.removeEventListener("visibilitychange", onVisibility);
+  };
 }
 
 type Listener = (e: LiveEvent) => void;

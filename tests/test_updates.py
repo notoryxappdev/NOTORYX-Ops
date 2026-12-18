@@ -1,27 +1,27 @@
 import hashlib
 import io
+import json
 
 import pytest
 
 from notoryx_ops import __version__, updates
 
-FEED_TMPL = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <link rel="alternate" type="text/html" href="https://github.com/x/y/releases/tag/meshtastic-addon-v0.1.1"/>
-    <title>Meshtastic add-on 0.1.1</title><content type="html"></content>
-  </entry>
-  <entry>
-    <updated>2026-11-25T00:00:00Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/x/y/releases/tag/v{version}-test.1"/>
-    <title>NOTORYX Ops {version}</title>
-    <content type="html">&lt;p&gt;Intro&lt;/p&gt;&lt;h2&gt;New in {version}&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;&lt;strong&gt;Big thing.&lt;/strong&gt; It works.&lt;/li&gt;&lt;li&gt;Small thing&lt;/li&gt;&lt;/ul&gt;</content>
-  </entry>
-  <entry>
-    <link rel="alternate" type="text/html" href="https://github.com/x/y/releases/tag/v0.0.1-test.1"/>
-    <title>old</title><content type="html"></content>
-  </entry>
-</feed>"""
+BASE = "https://github.com/x/y/releases/download"
+
+
+def api_answer(version, names):
+    """What GitHub's releases API says: a draft, an add-on release, the newest app release and an old one."""
+    def links(tag):
+        return [{"name": n, "browser_download_url": f"{BASE}/{tag}/{n}"} for n in names]
+    tag = f"v{version}-test.1"
+    return json.dumps([
+        {"tag_name": "v100.0.0-test.1", "name": "not out yet", "draft": True, "body": "", "assets": []},
+        {"tag_name": "meshtastic-addon-v0.1.1", "name": "Meshtastic add-on 0.1.1", "body": ""},
+        {"tag_name": tag, "name": f"NOTORYX Ops {version}", "published_at": "2026-12-02T00:00:00Z",
+         "prerelease": True, "body": f"Intro\n\n## New in {version}\n- **Big thing.** It works.\n- Small thing",
+         "html_url": f"https://github.com/x/y/releases/tag/{tag}", "assets": links(tag)},
+        {"tag_name": "v0.0.1-test.1", "name": "old", "body": None, "assets": []},
+    ])
 
 
 @pytest.fixture(autouse=True)
@@ -31,8 +31,8 @@ def no_cache():
     updates._cache.update(at=0.0, releases=None)
 
 
-def serve(monkeypatch, files, version="99.0.0", sums=None):
-    """Answer the releases feed, SHA256SUMS and downloads from memory."""
+def serve(monkeypatch, files, version="99.0.0", sums=None, with_sums=True):
+    """Answer the releases API, SHA256SUMS and downloads from memory."""
     if sums is None:
         sums = "".join(f"{hashlib.sha256(b).hexdigest()}  {n}\n" for n, b in files.items())
 
@@ -45,8 +45,10 @@ def serve(monkeypatch, files, version="99.0.0", sums=None):
 
     def urlopen(req, timeout):
         url = req.full_url
-        if url.endswith(".atom"):
-            return Resp(FEED_TMPL.format(version=version).encode())
+        if "/releases?" in url:
+            names = [*files, "SHA256SUMS"] if with_sums else list(files)
+            return Resp(api_answer(version, names).encode())
+        assert url.startswith(BASE), url
         name = url.rsplit("/", 1)[1]
         if name == "SHA256SUMS":
             return Resp(sums.encode())
@@ -64,10 +66,24 @@ def test_summary_finds_newer_version_and_addons(monkeypatch):
     assert addon["id"] == "notoryx_ops_meshtastic" and addon["available"] == "9.9.9" and addon["name"] == "Meshtastic"
 
 
-def test_notes_come_back_as_text(monkeypatch):
+def test_notes_and_link_come_from_the_release(monkeypatch):
     serve(monkeypatch, {"notoryx-ops-99.0.0-mac.zip": b"app"})
-    notes = updates.summary()["latest"]["notes"]
-    assert "## New in 99.0.0" in notes and "- Big thing. It works." in notes and "<" not in notes
+    latest = updates.summary()["latest"]
+    assert "## New in 99.0.0" in latest["notes"] and "- Big thing. It works." in latest["notes"]
+    assert latest["url"] == "https://github.com/x/y/releases/tag/v99.0.0-test.1"
+
+
+def test_a_release_without_checksums_offers_nothing_to_download(monkeypatch, tmp_path):
+    serve(monkeypatch, {"notoryx-ops-99.0.0-mac.zip": b"app"}, with_sums=False)
+    s = updates.summary()
+    assert s["newer"] and s["mac_asset"] is None and s["addons"] == []
+    with pytest.raises(updates.UpdateError, match="no file"):
+        updates.download("notoryx-ops-99.0.0-mac.zip", tmp_path)
+
+
+def test_checks_the_github_releases_repo():
+    assert updates.API.startswith("https://api.github.com/repos/notoryxappdev/NOTORYX-Ops-Releases/releases")
+    assert updates.RELEASES_URL == "https://github.com/notoryxappdev/NOTORYX-Ops-Releases/releases"
 
 
 def test_download_checks_the_checksum(monkeypatch, tmp_path):

@@ -11,6 +11,7 @@ import logging
 import time
 from typing import Any
 
+from . import godark
 from .config import Config
 from .ingest import Ingest
 
@@ -118,8 +119,15 @@ class RadioLink:
                     if lpp and pre:
                         self.ingest.handle_telemetry(str(pre), lpp, time.time())
 
+                async def on_direct(event):
+                    # A direct message to the station radio: only read for an SOS or a check-in.
+                    p = event.payload or {}
+                    if p.get("text") and p.get("pubkey_prefix"):
+                        self.ingest.handle_direct(str(p["pubkey_prefix"]), str(p["text"]))
+
                 self._install_tap(mc)
                 mc.subscribe(EventType.RX_LOG_DATA, on_rx)
+                mc.subscribe(EventType.CONTACT_MSG_RECV, on_direct)
                 mc.subscribe(EventType.DISCONNECTED, on_disconnect)
                 mc.subscribe(EventType.TELEMETRY_RESPONSE, on_telemetry)
                 mc.subscribe(EventType.CONTACT_MSG_RECV, on_contact_msg)
@@ -149,7 +157,7 @@ class RadioLink:
                     pass
                 self.mc = None
             await asyncio.sleep(delay)
-            delay = min(delay * 2, 120)
+            delay = min(delay * 2, 30)  # a radio that comes back is picked up within half a minute
 
     async def health(self, max_age: float = 60) -> dict[str, Any]:
         """Battery, firmware, uptime and radio stats of the station radio, asked at most once a minute."""
@@ -226,9 +234,14 @@ class RadioLink:
     async def share_send(self, frame: bytes) -> None:
         if not self.mc:
             raise ConnectionError("the station radio isn't connected")
+        if godark.is_dark():
+            raise ConnectionError(godark.TX_MESSAGE)
         await self.mc.connection_manager.send(frame)
 
-    def _require(self):
+    def _require(self, tx: bool = True):
+        """The connected radio. With tx (anything that goes on air) it refuses while the station is dark."""
+        if tx and godark.is_dark():
+            raise RadioError(godark.TX_MESSAGE)
         if not self.connected:
             raise RadioError("The station radio isn't connected.")
         if self.shared:
@@ -264,7 +277,15 @@ class RadioLink:
         mc = self._require()
         c = await self.contact(public_key)
         res = await mc.commands.req_neighbours_sync(c, min_timeout=8)
-        return list((res or {}).get("neighbours") or [])
+        if res is None:
+            raise RadioError("No neighbours reply.")  # not the same as a repeater with no neighbours
+        return list(res.get("neighbours") or [])
+
+    async def forget_path(self, public_key: str) -> None:
+        """Drop the radio's saved route to a contact, so the next message floods and finds a fresh one."""
+        mc = self._require()
+        c = await self.contact(public_key)
+        await mc.commands.reset_path(c)
 
     async def command(self, public_key: str, cmd: str, timeout: float = 15) -> str:
         """Send a CLI command to a repeater you are logged in to and wait for its reply."""
@@ -364,7 +385,7 @@ class RadioLink:
     # ---- reach: trace, path discovery, who can hear me ---------------------
     async def contacts(self) -> list[dict[str, Any]]:
         """The radio's own contact list: the only nodes it can find a route to."""
-        mc = self._require()
+        mc = self._require(tx=False)
         await mc.ensure_contacts(follow=True)
         kinds = {1: "companion", 2: "repeater", 3: "room", 4: "sensor"}
         out = []
@@ -463,7 +484,7 @@ class RadioLink:
         """The radio's channel slots: index, name and key (hex). Empty slots have an empty name."""
         from meshcore import EventType
 
-        mc = self._require()
+        mc = self._require(tx=False)
         out = []
         for idx in range(int(self.self_info.get("max_channels") or 8)):
             ev = await mc.commands.get_channel(idx)
@@ -492,7 +513,7 @@ class RadioLink:
         free = [s["idx"] for s in slots if not s["name"] and s["key"].strip("0") == ""]
         if not free:
             raise RadioError("Every channel slot on the station radio is in use. Free one in your MeshCore app first.")
-        ev = await self._require().commands.set_channel(free[0], name[:31], key)
+        ev = await self._require(tx=False).commands.set_channel(free[0], name[:31], key)
         if ev is None or ev.type == EventType.ERROR:
             raise RadioError("The radio refused the new channel.")
         return free[0]
@@ -503,7 +524,7 @@ class RadioLink:
 
         idx = await self.find_slot(key)
         if idx is None:
-            raise RadioError("That channel isn't set up on the station radio. Add it there (or with Add to radio) first.")
+            raise RadioError("That channel isn't on the station radio yet. Use Add to radio on the Channels page first.")
         ev = await self._require().commands.send_chan_msg(idx, text)
         if ev is None or ev.type == EventType.ERROR:
             raise RadioError("The radio didn't send the message.")

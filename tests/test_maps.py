@@ -124,3 +124,54 @@ def test_map_routes(tmp_path):
         assert imp.status_code == 200 and imp.json()["tiles"] == made["tiles"]
         assert c.post("/api/maps/import", content=b"not a database").status_code == 400
         assert c.delete(f"/api/maps/packs/{made['id']}").json()["ok"]
+
+
+def _track_connections(monkeypatch) -> list:
+    """Record every SQLite connection maps.py opens, so a test can check each was closed."""
+    opened: list = []
+    real = maps.sqlite3.connect
+
+    def connect(*args, **kwargs):
+        conn = real(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(maps.sqlite3, "connect", connect)
+    return opened
+
+
+def _closed(conn) -> bool:
+    try:
+        conn.execute("SELECT 1")
+    except maps.sqlite3.ProgrammingError:
+        return True
+    return False
+
+
+def test_import_closes_the_file_when_it_is_not_a_map_pack(tmp_path, monkeypatch):
+    # Windows can't delete an open file, and the upload is deleted right after the import.
+    cache = maps.MapCache(tmp_path / "m.sqlite", fetch=FakeServer())
+    bad = tmp_path / "notes.mbtiles"
+    bad.write_bytes(b"not a database at all " * 100)
+    opened = _track_connections(monkeypatch)
+    try:
+        cache.import_mbtiles(bad)
+    except ValueError as exc:
+        assert "isn't an MBTiles file" in str(exc)
+    else:
+        raise AssertionError("a non-MBTiles file was accepted")
+    assert opened and all(_closed(c) for c in opened)
+    bad.unlink()  # fails on Windows if the file is still open
+
+
+def test_import_and_export_close_their_files(tmp_path, monkeypatch):
+    fake = FakeServer()
+    cache = maps.MapCache(tmp_path / "m.sqlite", fetch=fake)
+    made = cache.add_pack("Town", [-72.6, 44.25, -72.55, 44.28], 0, 3)
+    asyncio.run(cache.download(made["id"]))
+    other = maps.MapCache(tmp_path / "other.sqlite", fetch=FakeServer())
+    opened = _track_connections(monkeypatch)
+    out = cache.export_mbtiles(made["id"], tmp_path / "town.mbtiles")
+    other.import_mbtiles(out)
+    assert len(opened) == 2 and all(_closed(c) for c in opened)
+    out.unlink()

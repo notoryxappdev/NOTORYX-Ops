@@ -11,6 +11,8 @@ import ssl
 import urllib.request
 from functools import lru_cache
 
+from . import godark
+
 
 @lru_cache(maxsize=1)
 def tls_context() -> ssl.SSLContext:
@@ -23,4 +25,5 @@ def tls_context() -> ssl.SSLContext:
 
 
 def urlopen(req: urllib.request.Request | str, timeout: float):
+    godark.check_network()  # nothing leaves a dark station
     return urllib.request.urlopen(req, timeout=timeout, context=tls_context())

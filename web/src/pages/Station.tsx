@@ -1,12 +1,14 @@
 import { Link } from "react-router-dom";
-import { ago, api, useApi } from "../api";
+import { useState } from "react";
+import { ago, api, useApi, useLive } from "../api";
+import GoDarkCard from "../components/GoDarkCard";
 
 const STATE: Record<string, string> = { connected: "ok", connecting: "warn", disconnected: "bad", error: "bad", off: "plain" };
 
 export default function Station() {
   const { data: s, error } = useApi<any>("/api/station", 5000);
   if (error) return <div className="err">{error}</div>;
-  if (!s) return <div className="empty">Loading…</div>;
+  if (!s) return <div className="empty loading">Loading…</div>;
   const r = s.radio;
   return (
     <>
@@ -14,6 +16,7 @@ export default function Station() {
         <h1>Station</h1>
         <span className="muted">{s.name} · v{s.version}</span>
         <span style={{ flex: 1 }} />
+        <button onClick={() => window.dispatchEvent(new Event("notoryx-setup"))}>Setup guide</button>
         <button
           className="danger"
           onClick={() => {
@@ -77,6 +80,8 @@ export default function Station() {
             </tbody>
           </table>
         </div>
+        <Storage days={s.retention_days} />
+        <SelfHealing />
         <div className="card">
           <h2>Fleet polling</h2>
           <table>
@@ -94,6 +99,7 @@ export default function Station() {
           <Link to="/settings"><button>Open Settings</button></Link>
         </div>
       </div>
+      <GoDarkCard />
       <LeavesStation />
     </>
   );
@@ -101,16 +107,21 @@ export default function Station() {
 
 /** Everything that can leave the station, from the same list the build's privacy check uses. */
 function LeavesStation() {
-  const { data } = useApi<{ flows: any[] }>("/api/privacy", 60000);
+  const { data, reload } = useApi<{ dark?: boolean; flows: any[] }>("/api/privacy", 60000);
+  useLive((e) => {
+    if (e.type === "dark") reload();
+  });
   if (!data) return null;
   const onRadio = data.flows.filter((f) => f.on && f.radio_data).length;
   return (
     <div className="card">
       <h2>What leaves this station</h2>
       <div className="small muted" style={{ marginBottom: 8 }}>
-        {onRadio === 0
-          ? "Nothing your radios hear leaves this station right now."
-          : `${onRadio} of these send something your radios heard. Each one is off until you turn it on.`}
+        {data.dark
+          ? "The station is dark: every one of these is cut until Go live."
+          : onRadio === 0
+            ? "Nothing your radios hear leaves this station right now."
+            : `${onRadio} of these send something your radios heard. Each one is off until you turn it on.`}
         {" "}Every build checks that no other code can reach the network.
       </div>
       <table className="small">
@@ -118,7 +129,7 @@ function LeavesStation() {
           {data.flows.map((f) => (
             <tr key={f.id}>
               <th style={{ whiteSpace: "nowrap" }}>
-                <span className={`pill ${f.on ? (f.radio_data ? "warn" : "plain") : "ok"}`}>{f.on ? "On" : "Off"}</span> {f.name}
+                <span className={`pill ${f.cut ? "ok" : f.on ? (f.radio_data ? "warn" : "plain") : "ok"}`}>{f.cut ? "Cut" : f.on ? "On" : "Off"}</span> {f.name}
               </th>
               <td>{f.sends}<div className="faint">{f.radio_data ? "Includes radio data · " : ""}{f.setting}</div></td>
             </tr>
@@ -157,5 +168,73 @@ function RadioHealth({ enabled }: { enabled: boolean }) {
       </table>
       <div className="small faint" style={{ marginTop: 6 }}>Checked once a minute. An alert goes out when the radio is lost for longer than the time set in Settings → Alerts.</div>
     </>
+  );
+}
+
+function mb(b: number | null | undefined): string {
+  if (b == null) return "—";
+  return b >= 1 << 30 ? `${(b / (1 << 30)).toFixed(2)} GB` : `${(b / (1 << 20)).toFixed(1)} MB`;
+}
+
+/** How big the history is, how far back it goes, and a button to tidy it now. */
+function Storage({ days }: { days: number }) {
+  const { data: st, reload } = useApi<any>("/api/station/storage", 60000);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
+  if (!st) return null;
+  const compact = () => {
+    setBusy(true);
+    setDone(null);
+    api<any>("/api/station/compact", { method: "POST" })
+      .then((r) => {
+        setDone(`Removed ${r.rows_removed.toLocaleString()} expired rows and freed ${mb(r.freed_bytes)}.`);
+        reload();
+      })
+      .catch((e) => setDone(e.message))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="card">
+      <h2>Storage</h2>
+      <table>
+        <tbody>
+          <tr><th>History on disk</th><td>{mb(st.db_bytes + st.wal_bytes)}</td></tr>
+          <tr><th>Reusable space inside</th><td>{mb(st.free_bytes)}</td></tr>
+          <tr><th>Packets</th><td>{st.packets.toLocaleString()} (kept {days} days)</td></tr>
+          <tr><th>Messages</th><td>{st.messages.toLocaleString()}</td></tr>
+          <tr><th>Nodes known</th><td>{st.nodes.toLocaleString()}</td></tr>
+          <tr><th>Oldest packet</th><td>{st.oldest_packet ? ago(st.oldest_packet) : "—"}</td></tr>
+          <tr><th>Last tidy</th><td>{st.maintained_at ? ago(st.maintained_at) : "not yet"}</td></tr>
+        </tbody>
+      </table>
+      <div className="row" style={{ marginTop: 8 }}>
+        <button onClick={compact} disabled={busy}>{busy ? "Tidying…" : "Tidy up now"}</button>
+        <span className="small faint">Runs by itself once a day. Change how long packets are kept in Settings.</span>
+      </div>
+      {done && <div className="small muted" style={{ marginTop: 6 }}>{done}</div>}
+    </div>
+  );
+}
+
+/** Crashes and automatic restarts in the last day. A healthy station shows nothing here. */
+function SelfHealing() {
+  const { data } = useApi<any>("/api/station/selfcheck", 30000);
+  const recent: any[] = data?.recent || [];
+  return (
+    <div className="card">
+      <h2>
+        Self-healing <span className={`pill ${recent.length ? "warn" : "ok"}`}>{recent.length ? `${recent.length} today` : "all quiet"}</span>
+      </h2>
+      <div className="small muted" style={{ marginBottom: 8 }}>
+        The app restarts a station that stops or stops answering, and the radio reconnects by itself within half a minute.
+      </div>
+      {recent.length === 0 && <div className="small faint">No crashes or restarts in the last 24 hours.</div>}
+      {recent.map((c, i) => (
+        <div key={i} className="stack" style={{ marginBottom: 6 }}>
+          <div className="row"><span className="pill plain">{c.kind}</span><span className="small">{ago(c.at)}</span></div>
+          <div className="small mono wrap faint">{String(c.detail).trim().split("\n").slice(-1)[0].slice(0, 240)}</div>
+        </div>
+      ))}
+    </div>
   );
 }

@@ -13,6 +13,7 @@ import re
 import time
 from typing import Any
 
+from . import battery, godark
 from .alerts import Alerts
 from .config import Config
 from .ingest import Hub
@@ -28,6 +29,9 @@ NEIGHBOURS_EVERY_S = 6 * 3600
 AFTER_LOGIN_PAUSE_S = 2.0
 STATUS_RETRY_PAUSE_S = 3.0
 STATUS_TRIES = 2
+# A saved route goes stale when a repeater along it drops out. If a login gets no answer, forget
+# the route and try once more: the second try floods, costs a little more airtime and finds a new one.
+LOGIN_RETRY_PAUSE_S = 4.0
 
 # Settings that can be pushed to several repeaters at once. Names follow the repeater CLI.
 BULK_SETTINGS: dict[str, str] = {
@@ -100,7 +104,9 @@ class Fleet:
         return rid
 
     def update(self, rid: int, **fields: Any) -> None:
-        allowed = {k: v for k, v in fields.items() if k in ("name", "password", "notes", "enabled", "watch_only") and v is not None}
+        allowed = {k: v for k, v in fields.items() if k in ("name", "password", "notes", "enabled", "watch_only", "battery_type") and v is not None}
+        if "battery_type" in allowed and allowed["battery_type"] not in battery.KINDS:
+            raise ValueError("Unknown battery type.")
         if not allowed:
             return
         sets = ", ".join(f"{k} = ?" for k in allowed)
@@ -117,7 +123,7 @@ class Fleet:
         for r in self.store.repeaters():
             last = self.store.latest_status(r["id"])
             ok = self.store.latest_status(r["id"], ok_only=True)
-            node = self.store.one("SELECT name, lat, lon, last_advert, prefix FROM nodes WHERE public_key = ?",
+            node = self.store.one("SELECT name, lat, lon, last_advert, prefix, clock_offset_s FROM nodes WHERE public_key = ?",
                                   (r["public_key"],))
             fw = self.store.one("SELECT firmware FROM repeater_status WHERE repeater_id = ? AND firmware IS NOT NULL"
                                 " ORDER BY polled_at DESC LIMIT 1", (r["id"],))
@@ -125,6 +131,9 @@ class Fleet:
                                   (r["public_key"],))
             out.append({**r, "last_poll": last, "last_ok": ok, "node": node, "relay": self.relay_stats(r["public_key"], now),
                         "firmware": (fw or {}).get("firmware"), "alerts": alerts,
+                        "battery": self.alerts.forecast(r, now),
+                        "clock": {"offset_s": (node or {}).get("clock_offset_s"),
+                                  "text": battery.clock_text((node or {}).get("clock_offset_s"))},
                         "last_heard": max([t for t in ((node or {}).get("last_advert"), (ok or {}).get("polled_at")) if t] or [0]) or None,
                         "now": now})
         return out
@@ -168,12 +177,15 @@ class Fleet:
         await asyncio.sleep(20)
         while True:
             try:
-                if self.radio.connected and not self.radio.shared and any(r["enabled"] and not r.get("watch_only") for r in self.store.repeaters()):
+                if not godark.is_dark() and self.radio.connected and not self.radio.shared and any(r["enabled"] and not r.get("watch_only") for r in self.store.repeaters()):
                     await self.poll_round()
                 self.alerts.evaluate()
-                self.store.prune(self.cfg.packet_retention_days, self.cfg.fleet_history_days)
+                await asyncio.to_thread(self.store.prune, self.cfg.packet_retention_days, self.cfg.fleet_history_days)
+                await asyncio.to_thread(self.store.maintain)
                 if getattr(self, "field", None):
                     self.field.prune(self.cfg.packet_retention_days)
+                if getattr(self, "emergency", None):
+                    self.emergency.prune(self.cfg.packet_retention_days)
             except Exception:  # noqa: BLE001
                 log.exception("fleet round failed")
             self.next_round = time.time() + self.cfg.poll_minutes * 60
@@ -192,6 +204,8 @@ class Fleet:
                 for n, rep in enumerate(reps):
                     if n:
                         await asyncio.sleep(self.cfg.stagger_seconds)
+                    if godark.is_dark():
+                        break  # went dark part way through a round: ask nothing more
                     await self.poll_one(rep)
                     self.alerts.evaluate()
                 self.last_round = time.time()
@@ -205,7 +219,7 @@ class Fleet:
         row: dict[str, Any]
         try:
             if rep.get("password"):
-                await self.radio.login(key, rep["password"])
+                await self._login_with_retry(key, rep["password"])
                 await asyncio.sleep(AFTER_LOGIN_PAUSE_S)
             st = await self._status_with_retry(key)
             row = {"polled_at": now, **status_row(st)}
@@ -234,6 +248,22 @@ class Fleet:
         self.hub.publish({"type": "fleet_status", "repeater_id": rep["id"], "ok": bool(row["ok"])})
         return row
 
+    async def _login_with_retry(self, key: str, password: str) -> None:
+        """Log in, and if there is no answer forget the saved route and try once more."""
+        try:
+            await self.radio.login(key, password)
+            return
+        except RadioError as exc:
+            if "no answer" not in str(exc):
+                raise
+        log.info("no login answer from %s, trying again on a fresh route", key[:8])
+        try:
+            await self.radio.forget_path(key)
+        except Exception:  # noqa: BLE001 (older radio firmware, or a fake radio in tests: just retry)
+            log.debug("couldn't reset the route to %s", key[:8])
+        await asyncio.sleep(LOGIN_RETRY_PAUSE_S)
+        await self.radio.login(key, password)
+
     async def _status_with_retry(self, key: str) -> dict[str, Any]:
         """Ask for status, and once more after a short pause if the first reply never came."""
         for attempt in range(1, STATUS_TRIES + 1):
@@ -245,6 +275,21 @@ class Fleet:
                 log.info("no status reply from %s, asking again", key[:8])
                 await asyncio.sleep(STATUS_RETRY_PAUSE_S)
         raise RadioError("No status reply.")  # unreachable; keeps type checkers happy
+
+    async def sync_clock(self, rid: int) -> dict[str, Any]:
+        """Ask a repeater to set its clock from this station's. Repeaters refuse to move a clock backwards."""
+        rep = next((r for r in self.store.repeaters(include_password=True) if r["id"] == rid), None)
+        if rep is None:
+            raise ValueError("No such repeater.")
+        if not rep["password"]:
+            raise RadioError("No admin password saved for this repeater.")
+        async with self._lock:
+            await self._login_with_retry(rep["public_key"], rep["password"])
+            await asyncio.sleep(AFTER_LOGIN_PAUSE_S)
+            reply = await self.radio.command(rep["public_key"], "clock sync")
+        ok = "err" not in reply.lower()
+        self.store.audit("clock_sync", {"id": rid, "reply": reply[:80], "ok": ok})
+        return {"ok": ok, "reply": reply}
 
     # ---- bulk settings ----------------------------------------------------
     @staticmethod

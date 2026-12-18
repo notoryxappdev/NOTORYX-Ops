@@ -60,17 +60,34 @@ stagger_seconds = 20
 quiet_hours = 3
 # Alert when battery drops under this many volts.
 low_battery_volts = 3.6
+# Alert when a battery is forecast to run out within this many hours. 0 = off.
+battery_warn_hours = 48
+# Alert when a repeater's clock is off by more than this many minutes. 0 = off.
+clock_warn_minutes = 10
 # Firmware version you expect. Repeaters reporting an older one get an alert. Empty = off.
 expected_firmware = ""
 
 [alerts]
-# Discord webhook URL, generic webhook URL, or both. Empty = off.
+# Discord webhook URL, ntfy topic URL, generic webhook URL: any or all. Empty = off.
 discord_webhook = ""
+# Phone notifications through ntfy (ntfy.sh or your own server), e.g. https://ntfy.sh/your-topic.
+# On ntfy.sh anyone who knows the topic can read it, so pick a long, hard-to-guess name.
+ntfy_url = ""
+# Access token, for a protected topic or your own ntfy server. Empty = none.
+ntfy_token = ""
 webhook_url = ""
 # Shared secret to sign generic webhooks (HMAC-SHA256 in X-Notoryx-Signature).
 webhook_secret = ""
 # Alert when the station's own radio has been disconnected this many minutes. 0 = off.
 radio_lost_minutes = 5
+
+[linked]
+# Linked stations: pool fleet health (battery, forecast, clock, last check) with other stations
+# that hold the same group code. Encrypted on this station before it leaves; passwords, keys,
+# positions and messages are never sent. Set it up on the Linked stations page.
+enabled = false
+group_code = ""
+relay_url = "https://stats.meshmayhem.org"
 
 [share]
 # Let one app on your local network use the station radio over TCP (MeshCore companion protocol).
@@ -110,6 +127,10 @@ public_show_companions = false
 stats_push = false
 stats_push_url = "https://stats.meshmayhem.org/v1/push"
 stats_push_token = ""
+# Send a summary of what the station radio hears (packet count, best signal, most hops and
+# short scrambled node ids; no names, messages, keys or positions) to sentinel.meshmayhem.org
+# every 5 minutes, for the "NOTORYX network" numbers on meshmayhem.org.
+network_share = false
 
 [homeassistant]
 # Publishes station and fleet sensors to Home Assistant over MQTT (discovery).
@@ -189,14 +210,21 @@ class Config:
     stagger_seconds: int = 20
     quiet_hours: float = 3
     low_battery_volts: float = 3.6
+    battery_warn_hours: float = 48
+    clock_warn_minutes: float = 10
     expected_firmware: str = ""
     discord_webhook: str = ""
+    ntfy_url: str = ""
+    ntfy_token: str = ""
     webhook_url: str = ""
     webhook_secret: str = ""
     radio_lost_minutes: float = 5
     mqtt: list[MqttSource] = field(default_factory=list)
     corescope: list[CoreScopeSource] = field(default_factory=list)
     share_enabled: bool = False
+    linked_enabled: bool = False
+    linked_code: str = ""
+    linked_url: str = "https://stats.meshmayhem.org"
     share_host: str = "0.0.0.0"
     share_port: int = 5050
     terrain_source: str = "glo90"
@@ -218,6 +246,7 @@ class Config:
     stats_push_enabled: bool = False
     stats_push_url: str = ""
     stats_push_token: str = ""
+    network_share_enabled: bool = False
     ha_enabled: bool = False
     ha_host: str = ""
     ha_port: int = 1883
@@ -260,6 +289,7 @@ def load(path: Path | None = None) -> Config:
     fl, al = raw.get("fleet", {}), raw.get("alerts", {})
     tr = raw.get("terrain", {})
     sh = raw.get("share", {})
+    ln = raw.get("linked", {})
     ig, ha, pg = raw.get("integrations", {}), raw.get("homeassistant", {}), raw.get("postgres", {})
     data_dir = Path(st.get("data_dir", "data")).expanduser()
     if not data_dir.is_absolute():
@@ -287,12 +317,19 @@ def load(path: Path | None = None) -> Config:
         stagger_seconds=int(fl.get("stagger_seconds", 20)),
         quiet_hours=float(fl.get("quiet_hours", 3)),
         low_battery_volts=float(fl.get("low_battery_volts", 3.6)),
+        battery_warn_hours=float(fl.get("battery_warn_hours", 48)),
+        clock_warn_minutes=float(fl.get("clock_warn_minutes", 10)),
         expected_firmware=str(fl.get("expected_firmware", "")),
         discord_webhook=al.get("discord_webhook", ""),
+        ntfy_url=al.get("ntfy_url", ""),
+        ntfy_token=al.get("ntfy_token", ""),
         webhook_url=al.get("webhook_url", ""),
         webhook_secret=al.get("webhook_secret", ""),
         radio_lost_minutes=float(al.get("radio_lost_minutes", 5)),
         share_enabled=bool(sh.get("enabled", False)),
+        linked_enabled=bool(ln.get("enabled", False)),
+        linked_code=str(ln.get("group_code", "")),
+        linked_url=str(ln.get("relay_url", "") or "https://stats.meshmayhem.org"),
         share_host=str(sh.get("host", "0.0.0.0")),
         share_port=int(sh.get("port", 5050)),
         mqtt=[MqttSource(**m) for m in raw.get("mqtt", [])],
@@ -318,6 +355,7 @@ def load(path: Path | None = None) -> Config:
         stats_push_enabled=bool(ig.get("stats_push", False)),
         stats_push_url=str(ig.get("stats_push_url", "")),
         stats_push_token=str(ig.get("stats_push_token", "")),
+        network_share_enabled=bool(ig.get("network_share", False)),
         ha_enabled=bool(ha.get("enabled", False)),
         ha_host=str(ha.get("host", "")),
         ha_port=int(ha.get("port", 1883)),

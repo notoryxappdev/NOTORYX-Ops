@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GeoJSONSource, Map as MlMap, MapMouseEvent } from "maplibre-gl";
 import MapView, { fitTo, onGlobe } from "../components/MapView";
+import StatusBoard from "../components/StatusBoard";
 import { ago, api, copyText, Node, useApi, useLive } from "../api";
 import { useMe } from "../auth";
 import { currentTheme, onTheme } from "../themes";
@@ -17,6 +18,7 @@ export default function Field() {
   const { data: reports, reload: reloadReports } = useApi<any[]>("/api/field/reports?hours=24", 60000);
   const { data: teams, reload: reloadTeams } = useApi<any[]>("/api/field/teams");
   const { data: chans } = useApi<any>("/api/channels");
+  const { data: info } = useApi<any>("/api/station");
   const { data: nodes } = useApi<Node[]>("/api/nodes");
   const [teamView, setTeamView] = useState<number | "all" | "none">("none");
   const { data: tracks, reload: reloadTracks } = useApi<any[]>(
@@ -239,6 +241,9 @@ export default function Field() {
           </div>
         </div>
       </div>
+
+      <StatusBoard canAct={canAct} demo={!!info?.demo}
+        onShow={(lat, lon) => { map.current?.flyTo({ center: [lon, lat], zoom: 14 }); map.current?.getContainer().scrollIntoView({ behavior: "smooth", block: "center" }); }} />
 
       <div className="grid2">
         <div className="card">

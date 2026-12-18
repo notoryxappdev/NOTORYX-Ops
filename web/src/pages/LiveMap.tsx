@@ -3,7 +3,9 @@ import maplibregl, { Map as MlMap, GeoJSONSource } from "maplibre-gl";
 import MapView, { fitTo, onGlobe } from "../components/MapView";
 import { getUnits, useUnits } from "../units";
 import { currentTheme, nodeColor, onTheme, routeColor, snrColor } from "../themes";
-import { Node, Packet, TYPE_LABEL, TYPE_PILL, ago, api, clock, duration, ignoreNode, knownTime, makeResolver, useApi, useLive } from "../api";
+import { Node, Packet, TYPE_LABEL, TYPE_PILL, ago, api, clock, copyText, duration, ignoreNode, knownTime, makeResolver, useApi, useLive } from "../api";
+import PacketDetail from "../components/PacketDetail";
+import { NodePackets, escapeHtml, makeHopFinder, pathMeaning, recentPacketsHtml, senderHop, traceGeoJson, traceLine } from "../trace";
 import { CARDINAL_AT, Rect, distanceM, freeRect, inRect, inset, pullInside, ringFeatures, ringStep } from "../rings";
 import { useMeshtasticAddon } from "../components/Meshtastic";
 
@@ -13,7 +15,9 @@ const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: 
 const RINGS_KEY = "notoryx-ops-range-rings";
 const MESH_KEY = "notoryx-ops-map-mesh";
 type MapMesh = "meshcore" | "meshtastic" | "both";
-const MESHCORE_LAYERS = ["links", "routes", "pings", "owned", "nodes", "labels"];
+const MESHCORE_LAYERS = ["links", "routes", "pings", "tracecase", "trace", "tracegap", "owned", "nodes", "labels", "tracestops", "tracetags"];
+/** How much of their usual strength other routes keep while one packet is being followed. */
+const DIM = 0.15;
 const MT_LAYERS = ["mtnodes", "mtlabels"];
 
 function loadMesh(): MapMesh {
@@ -133,6 +137,36 @@ export default function LiveMap() {
   const home = stationPos(info);
   const fleetKeys = useMemo(() => new Map((fleet || []).map((f) => [f.public_key, f])), [fleet]);
 
+  // Following one packet: the one picked in the feed (or a node popup), and which copy of it is drawn.
+  const [sel, setSel] = useState<{ hash: string; id: number | null } | null>(null);
+  const [copy, setCopy] = useState<Packet | null>(null);
+  const find = useMemo(() => makeHopFinder(nodes || []), [nodes]);
+  const line = useMemo(() => {
+    if (!sel || !copy || copy.hash !== sel.hash) return null;
+    // Only a flood path lists hops already taken, so only then do the sender and this station bracket it.
+    const taken = pathMeaning(copy.route, copy.ptype).taken;
+    return traceLine({
+      path: copy.path,
+      find,
+      sender: taken ? senderHop(copy, find, byKey)?.node : null,
+      heardAt: taken && copy.source === "radio" ? home : null,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, copy, find, byKey, home?.[0], home?.[1]]);
+  const lineRef = useRef(line);
+  lineRef.current = line;
+  const following = useRef(false);
+  following.current = sel != null;
+  const pick = (hash: string, id: number | null = null) => {
+    setSel((cur) => (cur && cur.hash === hash && cur.id === id ? cur : { hash, id }));
+  };
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  const clearSel = () => {
+    setSel(null);
+    setCopy(null);
+  };
+
   useEffect(() => {
     api<Packet[]>("/api/packets?limit=40").then(setFeed).catch(() => {});
   }, []);
@@ -212,29 +246,57 @@ export default function LiveMap() {
     set("nodes", nodeFc);
     set("routes", EMPTY);
     set("pings", EMPTY);
+    set("trace", EMPTY);
+    set("tracestops", EMPTY);
     const t = currentTheme();
     if (!m.getLayer("links")) {
       m.addLayer({ id: "links", type: "line", source: "links", paint: { "line-color": ["get", "color"], "line-width": ["get", "w"], "line-opacity": 0.55, "line-dasharray": [2, 1.5] } });
       m.addLayer({ id: "routes", type: "line", source: "routes", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": ["get", "color"], "line-width": 3, "line-opacity": ["get", "o"] } });
       m.addLayer({ id: "pings", type: "circle", source: "pings", paint: { "circle-radius": ["get", "r"], "circle-color": "rgba(0,0,0,0)", "circle-stroke-color": ["get", "color"], "circle-stroke-width": 2, "circle-stroke-opacity": ["get", "o"] } });
+      // The followed packet's path: solid legs, dotted where hops in between have no single known place.
+      m.addLayer({ id: "tracecase", type: "line", source: "trace", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": t.map.halo, "line-width": 8, "line-opacity": 0.85 } });
+      m.addLayer({ id: "trace", type: "line", source: "trace", filter: ["==", ["get", "gap"], 0], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": t.ui.accent, "line-width": 4 } });
+      m.addLayer({ id: "tracegap", type: "line", source: "trace", filter: ["==", ["get", "gap"], 1], paint: { "line-color": t.ui.accent, "line-width": 3, "line-dasharray": [0.6, 1.6] } });
       m.addLayer({ id: "owned", type: "circle", source: "nodes", filter: [">", ["get", "owned"], 0], paint: { "circle-radius": 13, "circle-color": "rgba(0,0,0,0)", "circle-stroke-width": 2.5, "circle-stroke-color": ["case", ["==", ["get", "owned"], 2], t.ui.bad, t.ui.accent] } });
       // Stale nodes are drawn faded and smaller, with a dashed-look hollow centre, not only a colour change.
       const fade = (on: number, off: number): any => ["case", ["==", ["get", "stale"], 1], on, off];
       m.addLayer({ id: "nodes", type: "circle", source: "nodes", paint: { "circle-radius": ["case", ["==", ["get", "big"], 1], fade(5.5, 7), fade(3.5, 4.5)], "circle-color": ["get", "color"], "circle-opacity": fade(0.3, 1), "circle-stroke-color": t.map.land, "circle-stroke-width": 1.5, "circle-stroke-opacity": fade(0.5, 1) } });
       m.addLayer({ id: "labels", type: "symbol", source: "nodes", filter: ["==", ["get", "big"], 1], minzoom: 9, layout: { "text-field": ["case", ["==", ["get", "stale"], 1], ["concat", ["get", "name"], " (stale)"], ["get", "name"]], "text-font": ["Noto Sans Regular"], "text-size": 12, "text-offset": [0, 1.4], "text-anchor": "top" }, paint: { "text-color": t.map.label, "text-halo-color": t.map.halo, "text-halo-width": 1.2, "text-opacity": fade(0.55, 1) } });
+      m.addLayer({ id: "tracestops", type: "circle", source: "tracestops", paint: { "circle-radius": 11, "circle-color": t.map.halo, "circle-stroke-color": t.ui.accent, "circle-stroke-width": 2 } });
+      m.addLayer({ id: "tracetags", type: "symbol", source: "tracestops", layout: { "text-field": ["get", "tag"], "text-font": ["Noto Sans Regular"], "text-size": 11, "text-allow-overlap": true, "text-ignore-placement": true }, paint: { "text-color": t.ui.text } });
       m.on("click", "nodes", (e) => {
         const f = e.features?.[0];
         if (!f) return;
         const n = byKeyRef.current.get(f.properties!.key);
         const heard = knownTime(n?.last_seen);
         const stale = n?.stale && heard != null ? ` <span class="pill stale">stale · ${duration(Date.now() / 1000 - heard)}</span>` : "";
-        const pop = new maplibregl.Popup({ closeButton: true })
+        const key: string = f.properties!.key;
+        const pop = new maplibregl.Popup({ closeButton: true, maxWidth: "330px" })
           .setLngLat((f.geometry as GeoJSON.Point).coordinates as [number, number])
           .setHTML(
             `<strong>${escapeHtml(f.properties!.name)}</strong><br/>${f.properties!.type} · prefix ${n?.prefix.toUpperCase() ?? ""}<br/>Last heard ${ago(n?.last_seen)}${stale}${n?.best_snr != null ? `<br/>Best SNR ${n.best_snr}` : ""}` +
-              `<div class="popup-actions"><button type="button" class="small-btn" data-ignore>Ignore</button> <span class="err small" data-err></span></div>`,
+              `<div class="popup-key"><span><span class="small muted">Public key</span><br/><span class="mono seltext" data-key>${escapeHtml(key)}</span></span>` +
+              `<button type="button" class="small-btn" data-copy-key aria-label="Copy public key">Copy</button></div>` +
+              `<div class="popup-recent" data-recent><span class="faint small">Loading recent packets…</span></div>` +
+              `<div class="popup-actions"><button type="button" class="small-btn" data-ignore>Ignore</button> <span class="err small" data-err role="status"></span></div>`,
           )
           .addTo(m);
+        const copyBtn = pop.getElement().querySelector<HTMLButtonElement>("[data-copy-key]");
+        copyBtn?.addEventListener("click", () => {
+          copyText(key).then(() => (copyBtn.textContent = "Copied")).catch(() => (copyBtn.textContent = "Couldn't copy"));
+        });
+        const recent = pop.getElement().querySelector<HTMLElement>("[data-recent]");
+        api<NodePackets>(`/api/nodes/${key}/packets?limit=6`)
+          .then((d) => {
+            if (!recent || !pop.isOpen()) return;
+            recent.innerHTML = recentPacketsHtml(d, (t) => clock(t, false));
+            recent.querySelectorAll<HTMLButtonElement>("[data-hash]").forEach((b) =>
+              b.addEventListener("click", () => pickRef.current(b.dataset.hash!, Number(b.dataset.id) || null)),
+            );
+          })
+          .catch((e) => {
+            if (recent) recent.innerHTML = `<span class="err small">Couldn't load recent packets: ${escapeHtml(String(e.message || e))}</span>`;
+          });
         const btn = pop.getElement().querySelector<HTMLButtonElement>("[data-ignore]");
         btn?.setAttribute("aria-label", `Ignore ${f.properties!.name}`);
         btn?.addEventListener("click", () => {
@@ -258,6 +320,12 @@ export default function LiveMap() {
     m.setPaintProperty("nodes", "circle-stroke-color", t.map.land);
     m.setPaintProperty("labels", "text-color", t.map.label);
     m.setPaintProperty("labels", "text-halo-color", t.map.halo);
+    for (const id of ["trace", "tracegap"]) m.setPaintProperty(id, "line-color", t.ui.accent);
+    m.setPaintProperty("tracecase", "line-color", t.map.halo);
+    m.setPaintProperty("tracestops", "circle-color", t.map.halo);
+    m.setPaintProperty("tracestops", "circle-stroke-color", t.ui.accent);
+    m.setPaintProperty("tracetags", "text-color", t.ui.text);
+    drawTrace(m);
     drawMeshtastic(m);
     const mtPlaced = mtLocated();
     const fitPoints: [number, number][] =
@@ -267,6 +335,35 @@ export default function LiveMap() {
       fitTo(m, fitPoints, { top: 40, bottom: 80, left: 200, right: 380 });
     }
     drawRings(m);
+  }
+
+  /** Draw the followed packet's path and fade everything else, or put the live view back. */
+  function drawTrace(m: MlMap) {
+    if (!m.getSource("trace")) return;
+    const fc = traceGeoJson(following.current ? lineRef.current : null);
+    (m.getSource("trace") as GeoJSONSource).setData(fc.legs);
+    (m.getSource("tracestops") as GeoJSONSource).setData(fc.stops);
+    const k = following.current ? DIM : 1;
+    m.setPaintProperty("routes", "line-opacity", ["*", ["get", "o"], k]);
+    m.setPaintProperty("pings", "circle-stroke-opacity", ["*", ["get", "o"], k]);
+    m.setPaintProperty("links", "line-opacity", 0.55 * k);
+  }
+  useEffect(() => {
+    if (ready && map.current) drawTrace(map.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [line, sel, ready]);
+  function fitTrace() {
+    const m = map.current;
+    const pts = lineRef.current?.stops.map((s) => s.at) || [];
+    if (!m || !pts.length) return;
+    // Fit into the part of the map no panel covers, so no stop ends up under the key or the packet list.
+    const free = unobscured(m);
+    const box = m.getContainer();
+    const roomy = free.right - free.left > 160 && free.bottom - free.top > 160;
+    const pad = roomy
+      ? { top: free.top + 30, left: free.left + 30, right: box.clientWidth - free.right + 30, bottom: box.clientHeight - free.bottom + 30 }
+      : 60;
+    fitTo(m, pts, pad);
   }
 
   function mtLocated(): any[] {
@@ -427,15 +524,63 @@ export default function LiveMap() {
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // Replay: load the last 24 h and step through it.
+  // Time machine: how far back to load, and the stretch of time that is loaded.
+  const SPANS: [number, string][] = [[1, "1 h"], [6, "6 h"], [24, "Day"], [72, "3 days"], [168, "Week"]];
+  const BUCKETS = 96;
+  const [span, setSpan] = useState(24);
+  const [range, setRange] = useState<[number, number]>([0, 0]);
+
+  // Replay: load the chosen stretch of history and step through it.
   useEffect(() => {
     if (mode !== "replay") return;
-    api<ReplayRow[]>("/api/replay?hours=24").then((rows) => {
+    setReplay(null);
+    setPlaying(false);
+    api<ReplayRow[]>(`/api/replay?hours=${span}`).then((rows) => {
+      const now = Date.now() / 1000;
       setReplay(rows);
-      setCursor(rows.length ? rows[0].t : Date.now() / 1000);
+      setRange([now - span * 3600, now]);
+      setCursor(rows.length ? Math.max(now - span * 3600, rows[0].t - 1) : now);
       setFeed([]);
-    });
-  }, [mode]);
+    }).catch(() => setReplay([]));
+  }, [mode, span]);
+
+  // How busy each slice of the replay was, drawn behind the time slider.
+  const busy = useMemo(() => {
+    const [t0, t1] = range;
+    const bins = new Array(BUCKETS).fill(0);
+    if (!replay || t1 <= t0) return bins;
+    for (const r of replay) {
+      const i = Math.floor(((r.t - t0) / (t1 - t0)) * BUCKETS);
+      if (i >= 0 && i < BUCKETS) bins[i] += 1;
+    }
+    const top = Math.max(1, ...bins);
+    return bins.map((b) => b / top);
+  }, [replay, range]);
+
+  function seek(t: number) {
+    setCursor(Math.max(range[0], Math.min(t, range[1])));
+    setFeed([]);
+  }
+  /** Jump to the next (or previous) packet, so quiet stretches don't have to be sat through. */
+  function hop(dir: 1 | -1) {
+    if (!replay?.length) return;
+    const c = cursorRef.current;
+    const next = dir > 0 ? replay.find((r) => r.t > c + 1) : [...replay].reverse().find((r) => r.t < c - 2);
+    if (next) seek(next.t - 1);
+  }
+  useEffect(() => {
+    if (mode !== "replay") return;
+    const keys = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName)) return;
+      if (e.key === " ") (e.preventDefault(), setPlaying((p) => !p));
+      else if (e.key === "ArrowRight") hop(1);
+      else if (e.key === "ArrowLeft") hop(-1);
+    };
+    window.addEventListener("keydown", keys);
+    return () => window.removeEventListener("keydown", keys);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, replay, range]);
 
   const cursorRef = useRef(cursor);
   cursorRef.current = cursor;
@@ -461,8 +606,9 @@ export default function LiveMap() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, speed, mode, replay]);
 
-  const start = replay?.[0]?.t ?? Date.now() / 1000 - 86400;
-  const end = Date.now() / 1000;
+  const start = range[0];
+  const end = Math.max(range[1], cursor);
+  const played = replay ? replay.filter((r) => r.t <= cursor).length : 0;
 
   return (
     <div className="mapwrap">
@@ -529,41 +675,74 @@ export default function LiveMap() {
         </div>
         {feed.length === 0 && <div className="empty small">Waiting for packets…</div>}
         {feed.map((p, i) => (
-          <div className="pk" key={`${p.hash}-${i}`}>
+          <div
+            className={`pk ${sel?.hash === p.hash ? "sel" : ""}`}
+            key={`${p.hash}-${i}`}
+            role="button"
+            tabIndex={0}
+            aria-pressed={sel?.hash === p.hash}
+            aria-label={`${TYPE_LABEL[p.ptype] || p.ptype}, ${p.summary}, ${clock(p.received_at, false)}. Show packet detail and path.`}
+            onClick={() => (sel?.hash === p.hash && (sel.id ?? null) === (p.id ?? null) ? clearSel() : pick(p.hash, p.id ?? null))}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              e.stopPropagation();
+              pick(p.hash, p.id ?? null);
+            }}
+          >
             <span className="mono faint" title={new Date(p.received_at * 1000).toLocaleString()}>{clock(p.received_at, false)}</span>
             <span><span className={`pill ${TYPE_PILL[p.ptype] || "plain"}`}>{TYPE_LABEL[p.ptype] || p.ptype}</span></span>
-            <span className="ell" title={p.summary}>{p.summary}</span>
+            <span className="ell" title={`${p.summary}\nhash ${p.hash}${p.path?.length ? `\npath ${p.path.join(" > ")}` : ""}`}>{p.summary}</span>
             <span className="mono faint" title="SNR or times heard">{p.snr != null ? p.snr.toFixed(1) : p.observer}</span>
           </div>
         ))}
       </div>
+      {sel && shown !== "meshtastic" && (
+        <PacketDetail key={sel.hash} hash={sel.hash} copyId={sel.id} find={find} byKey={byKey} line={line} onPick={setCopy} onFit={fitTrace} onClose={clearSel} />
+      )}
       <div className="overlay replay">
         {mode === "live" ? (
           <>
             <span className="pill ok">Live</span>
-            <span className="small muted">Routes animate as packets arrive.</span>
+            <span className="small muted">{sel ? "Following one packet. Other routes are faded; close the packet to bring them back." : "Routes animate as packets arrive. Pick a packet to see its path."}</span>
             <span style={{ flex: 1 }} />
-            <button onClick={() => setMode("replay")}>Replay last 24 h</button>
+            <button onClick={() => setMode("replay")}>Time machine</button>
           </>
         ) : (
           <>
-            <button onClick={() => setPlaying((p) => !p)} aria-label={playing ? "Pause replay" : "Play replay"}>
+            <div className="seg" role="radiogroup" aria-label="How far back to replay">
+              {SPANS.map(([h, l]) => (
+                <button key={h} role="radio" aria-checked={span === h} className={span === h ? "on" : ""} onClick={() => setSpan(h)}>{l}</button>
+              ))}
+            </div>
+            <button onClick={() => hop(-1)} disabled={!replay?.length} aria-label="Previous packet" title="Previous packet (left arrow)">‹</button>
+            <button className="primary" onClick={() => setPlaying((p) => !p)} disabled={!replay?.length}
+              aria-label={playing ? "Pause replay" : "Play replay"} title="Play or pause (space)">
               {playing ? "Pause" : "Play"}
             </button>
-            <input
-              type="range"
-              min={start}
-              max={end}
-              step={1}
-              value={cursor}
-              aria-label="Replay time"
-              onChange={(e) => {
-                setCursor(Number(e.target.value));
-                setFeed([]);
-              }}
-            />
-            <span className="mono small" style={{ minWidth: 120 }}>
+            <button onClick={() => hop(1)} disabled={!replay?.length} aria-label="Next packet" title="Next packet (right arrow)">›</button>
+            <div className="replay-track">
+              <svg viewBox={`0 0 ${BUCKETS} 20`} preserveAspectRatio="none" aria-hidden="true">
+                {busy.map((b, i) => b > 0 && (
+                  <rect key={i} x={i + 0.1} width={0.8} y={20 - Math.max(1.5, b * 20)} height={Math.max(1.5, b * 20)}
+                    className={start + ((i + 1) / BUCKETS) * (end - start) <= cursor ? "past" : ""} />
+                ))}
+              </svg>
+              <input
+                key={start}
+                type="range"
+                min={start}
+                max={end}
+                step={1}
+                value={cursor}
+                aria-label="Replay time"
+                aria-valuetext={new Date(cursor * 1000).toLocaleString()}
+                onChange={(e) => seek(Number(e.target.value))}
+              />
+            </div>
+            <span className="mono small replay-clock">
               {new Date(cursor * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}
+              <span className="faint">{replay == null ? "loading…" : replay.length ? `${played} of ${replay.length} packets` : "nothing heard"}</span>
             </span>
             <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Replay speed">
               {SPEEDS.map((s) => (
@@ -612,8 +791,4 @@ function unobscured(m: MlMap): Rect {
     bottom: Math.min(box.height, window.innerHeight - box.top),
   };
   return freeRect(view, obstacles);
-}
-
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
