@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { lowerBound, upperBound, replayBatch } from "../replayIndex";
 import maplibregl, { Map as MlMap, GeoJSONSource } from "maplibre-gl";
 import MapView, { fitTo, onGlobe } from "../components/MapView";
 import { getUnits, useUnits } from "../units";
@@ -535,13 +536,17 @@ export default function LiveMap() {
     if (mode !== "replay") return;
     setReplay(null);
     setPlaying(false);
-    api<ReplayRow[]>(`/api/replay?hours=${span}`).then((rows) => {
+    let active = true;
+    api<ReplayRow[]>(`/api/replay?hours=${span}`).then((result) => {
+      if (!active) return;
+      const rows = [...result].sort((a, b) => a.t - b.t);
       const now = Date.now() / 1000;
       setReplay(rows);
       setRange([now - span * 3600, now]);
       setCursor(rows.length ? Math.max(now - span * 3600, rows[0].t - 1) : now);
       setFeed([]);
-    }).catch(() => setReplay([]));
+    }).catch(() => { if (active) setReplay([]); });
+    return () => { active = false; };
   }, [mode, span]);
 
   // How busy each slice of the replay was, drawn behind the time slider.
@@ -565,7 +570,7 @@ export default function LiveMap() {
   function hop(dir: 1 | -1) {
     if (!replay?.length) return;
     const c = cursorRef.current;
-    const next = dir > 0 ? replay.find((r) => r.t > c + 1) : [...replay].reverse().find((r) => r.t < c - 2);
+    const next = dir > 0 ? replay[upperBound(replay, c + 1)] : replay[lowerBound(replay, c - 2) - 1];
     if (next) seek(next.t - 1);
   }
   useEffect(() => {
@@ -593,7 +598,7 @@ export default function LiveMap() {
       const from = cursorRef.current;
       const to = Math.min(from + ((now - last) / 1000) * speed, Date.now() / 1000);
       last = now;
-      const batch = replay.filter((r) => r.t > from && r.t <= to);
+      const batch = replayBatch(replay, from, to);
       batch.forEach((r) => animate(r));
       if (batch.length)
         setFeed((f) => [...batch.reverse().map((r) => ({ ...r, received_at: r.t, observer: `${r.heard}×`, snr: null } as unknown as Packet)), ...f].slice(0, 60));
@@ -608,7 +613,7 @@ export default function LiveMap() {
 
   const start = range[0];
   const end = Math.max(range[1], cursor);
-  const played = replay ? replay.filter((r) => r.t <= cursor).length : 0;
+  const played = replay ? upperBound(replay, cursor) : 0;
 
   return (
     <div className="mapwrap">
