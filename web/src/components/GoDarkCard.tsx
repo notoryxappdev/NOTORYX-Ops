@@ -40,7 +40,7 @@ export default function GoDarkCard() {
       </div>
       <ul className="small dark-list">
         <li><strong>Stops transmitting:</strong> messages, field reports, fleet checks, clock sync, bulk settings, traces, route finding and radio sharing.</li>
-        <li><strong>Cuts every connection out:</strong> alerts to Discord, ntfy or a webhook, MQTT, Home Assistant, PostgreSQL, meshmayhem.org sharing, linked stations, the public map, map and elevation downloads, and update checks.</li>
+        <li><strong>Cuts every connection out:</strong> alerts to Discord, ntfy or a webhook, MQTT, Home Assistant, PostgreSQL, meshmayhem.org sharing, linked stations, the public map, map and elevation downloads, weather radar, and update checks.</li>
         <li><strong>Keeps working:</strong> receiving, storing packets, and this dashboard on your network. An SOS still raises the alarm on screen. It is sent to your alert channels only after Go live, if nobody has acknowledged it by then.</li>
         <li><strong>Can't stop:</strong> what a radio's own firmware sends by itself, such as the acknowledgement of a direct message, or a Meshtastic radio passing on packets. For full radio silence, power the radio off.</li>
       </ul>

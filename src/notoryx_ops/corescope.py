@@ -179,6 +179,8 @@ class CoreScopeFeed:
         self.backfilled = 0
         self.nodes_seeded = 0
         self.connected_at: float | None = None
+        self.down_since: float | None = None     # when the server was last lost or refused us
+        self.last_packet_at: float | None = None
         self._fetch = fetch or self._http_get
         self._connect = connect
         self._task: asyncio.Task | None = None
@@ -192,7 +194,8 @@ class CoreScopeFeed:
     def info(self) -> dict[str, Any]:
         return {"name": self.source.name, "url": self.base, "state": self.state, "error": self.error,
                 "messages": self.messages, "duplicates": self.skipped, "backfilled": self.backfilled,
-                "nodes_seeded": self.nodes_seeded, "connected_at": self.connected_at}
+                "nodes_seeded": self.nodes_seeded, "connected_at": self.connected_at,
+                "down_since": self.down_since, "last_packet_at": self.last_packet_at}
 
     # ---- lifecycle -------------------------------------------------------
     def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
@@ -251,6 +254,7 @@ class CoreScopeFeed:
         if obs is None:
             return
         self.messages += 1
+        self.last_packet_at = time.time()
         self.handle(obs)
 
     async def backfill(self) -> int:
@@ -295,6 +299,7 @@ class CoreScopeFeed:
                     max_size=4 * 1024 * 1024))
                 async with connect() as ws:
                     self.state, self.error, self.connected_at = "connected", None, time.time()
+                    self.down_since = None
                     delay = 2.0
                     try:
                         await self.backfill()
@@ -303,10 +308,12 @@ class CoreScopeFeed:
                     async for text in ws:
                         self.on_message(text)
                 self.state = "disconnected"
+                self.down_since = self.down_since or time.time()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 self.state, self.error = "error", str(exc) or exc.__class__.__name__
+                self.down_since = self.down_since or time.time()
                 log.info("CoreScope %s: %s; retrying in %.0f s", self.source.name, self.error, delay)
             await asyncio.sleep(delay + random.uniform(0, 1))
             delay = min(delay * 2, 120)

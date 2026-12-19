@@ -67,6 +67,7 @@ def public_view(cfg: Config) -> dict[str, Any]:
         "integrations": {
             "metrics_token_set": bool(cfg.metrics_token), "public_map": cfg.public_map, "public_title": cfg.public_title,
             "public_precision": cfg.public_precision, "public_show_companions": cfg.public_show_companions,
+            "weather_radar": cfg.weather_radar,
             "stats_push": cfg.stats_push_enabled, "stats_push_url": cfg.stats_push_url,
             "stats_push_token_set": bool(cfg.stats_push_token), "network_share": cfg.network_share_enabled,
         },
@@ -242,6 +243,7 @@ def apply_changes(cfg: Config, data: dict[str, Any]) -> list[str]:
         new["public_title"] = _text(ig.get("public_title", cfg.public_title), "Public map title", 60)
         new["public_precision"] = _int(ig.get("public_precision", cfg.public_precision), 1, 4, "Public position detail")
         new["public_show_companions"] = bool(ig.get("public_show_companions", cfg.public_show_companions))
+        new["weather_radar"] = bool(ig.get("weather_radar", cfg.weather_radar))
         new["stats_push_enabled"] = bool(ig.get("stats_push", cfg.stats_push_enabled))
         new["stats_push_url"] = _url(ig.get("stats_push_url", cfg.stats_push_url), "Stats relay address")
         if new["stats_push_url"].startswith("http://"):
@@ -399,6 +401,7 @@ def to_toml(cfg: Config) -> str:
         f"public_title = {_q(cfg.public_title)}",
         f"public_precision = {int(cfg.public_precision)}",
         f"public_show_companions = {'true' if cfg.public_show_companions else 'false'}",
+        f"weather_radar = {'true' if cfg.weather_radar else 'false'}",
         f"stats_push = {'true' if cfg.stats_push_enabled else 'false'}",
         f"stats_push_url = {_q(cfg.stats_push_url)}",
         f"stats_push_token = {_q(cfg.stats_push_token)}",

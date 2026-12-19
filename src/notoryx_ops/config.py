@@ -122,6 +122,9 @@ public_title = ""
 # Decimal places kept in public positions: 2 is about 1 km, 3 about 100 m.
 public_precision = 2
 public_show_companions = false
+# NOAA/NWS weather radar on the live map (US only). The station fetches the radar images of
+# the map squares you look at from mapservices.weather.noaa.gov. Not a warning service.
+weather_radar = false
 # Send network stats (counts and short node ids, no names or positions) to a stats relay
 # every 15 minutes, for a public "live network" page.
 stats_push = false
@@ -243,6 +246,7 @@ class Config:
     public_title: str = ""
     public_precision: int = 2
     public_show_companions: bool = False
+    weather_radar: bool = False
     stats_push_enabled: bool = False
     stats_push_url: str = ""
     stats_push_token: str = ""
@@ -352,6 +356,7 @@ def load(path: Path | None = None) -> Config:
         public_title=str(ig.get("public_title", "")),
         public_precision=int(ig.get("public_precision", 2)),
         public_show_companions=bool(ig.get("public_show_companions", False)),
+        weather_radar=bool(ig.get("weather_radar", False)),
         stats_push_enabled=bool(ig.get("stats_push", False)),
         stats_push_url=str(ig.get("stats_push_url", "")),
         stats_push_token=str(ig.get("stats_push_token", "")),

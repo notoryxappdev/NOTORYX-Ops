@@ -51,6 +51,7 @@ export default function Station() {
             <div key={m.name} className="stack" style={{ marginBottom: 8 }}>
               <div className="row"><strong>{m.name}</strong><span className={`pill ${STATE[m.state] || "plain"}`}>{m.state}</span></div>
               <div className="small muted">{m.host}:{m.port} · {m.topics.join(", ")} · {m.messages} messages</div>
+              <Health c={m} />
               {m.error && <div className="err">{m.error}</div>}
             </div>
           ))}
@@ -65,6 +66,7 @@ export default function Station() {
                 {c.url} · {c.messages} live · {c.backfilled} caught up · {c.duplicates} duplicates skipped{c.nodes_seeded ? ` · ${c.nodes_seeded} nodes added` : ""}
               </div>
               {c.error && <div className="err">{c.error}</div>}
+              <Health c={c} />
             </div>
           ))}
         </div>
@@ -102,6 +104,17 @@ export default function Station() {
       <GoDarkCard />
       <LeavesStation />
     </>
+  );
+}
+
+/** When a broker or server was last healthy, and when it last carried a packet: down and quiet look different. */
+function Health({ c }: { c: any }) {
+  const up = c.state === "connected";
+  return (
+    <div className="small faint">
+      {up ? `Connected ${ago(c.connected_at)}` : c.connected_at ? `Last healthy ${ago(c.down_since || c.connected_at)}` : "Not reached since the station started"}
+      {" · "}last packet {ago(c.last_packet_at)}
+    </div>
   );
 }
 

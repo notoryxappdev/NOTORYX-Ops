@@ -100,6 +100,24 @@ Two optional switches send numbers for public pages. Both are off until you turn
 - **7-day totals** sends 7-day counts (repeaters, nodes, countries, links) to a stats relay every 15 minutes, with a short key prefix and a country code per node. It needs the relay's address and a token from the relay owner. No names, positions, messages or fleet data are sent, and ignored nodes are left out.
 - **Live activity** adds what your station radio hears to the "NOTORYX network" numbers on meshmayhem.org. While it is on, the station sends sentinel.meshmayhem.org one summary every 5 minutes with radio traffic: how many packets it heard, the best signal, the most hops and a short scrambled ID for each node whose advert it heard, so a node heard by several stations is counted once. No message text, names, keys or positions are sent, and nothing names your station or its radio, but the server sees your internet address. It keeps a scrambled form of that address for a day to limit how often one address can send, and the summaries for 30 days. Packets from MQTT feeds and the station radio's own packets are not counted. A summary that can't be sent is dropped; only its node IDs wait for the next one. Turning the feature off stops sending and drops anything not yet sent. In the settings file it is `network_share` under `[integrations]`.
 
+### Weather radar
+
+**Settings → Sharing and integrations → Weather radar** (off by default) adds NOAA/NWS radar to the live map. Once it is on, each browser picks **Show weather radar** in the map key. The station fetches the radar images from mapservices.weather.noaa.gov for the map squares you look at, so NOAA learns roughly which area you are viewing; nothing the radios hear is sent. It shows in **What leaves this station** while it is on, and Go dark cuts it.
+
+- **US only:** the lower 48, Alaska, Hawaii, Puerto Rico and Guam. Squares outside that are never requested.
+- **Not a warning service.** It shows where the radars saw precipitation a few minutes ago, refreshed every 2 minutes, and no watches or warnings.
+- If NOAA stops answering, the map says **Radar unreachable** with when the last image came, so an empty radar isn't mistaken for dry weather.
+
+In the settings file it is `weather_radar` under `[integrations]`.
+
+## Source down or just quiet
+
+An empty map or packet list can mean the station can't hear anything, or that nobody is talking. The station tells them apart:
+
+- Each **source** (the station radio, each MQTT broker, each CoreScope server) is **Live**, **Connected, quiet** (up, but nothing heard for 15 minutes), **Unreachable** (with when it was last healthy and the last error), **Connecting** (the first try after start-up) or **Cut (dark)**.
+- Each **observer** on the Observers page is **Live**, **Quiet** (its feed is up and nothing points at a fault), **Not reporting** (its broker is fine and other observers on it report, but this one stopped, or its status topic said it went offline), or **Source down** (the broker, server or radio it comes through can't be reached). Each shows when it was last healthy. MQTT status messages from an observer count as a sign of life even with no packets.
+- The live map's key has a **Sources** list that opens by itself when something is down or the mesh has gone quiet, and an empty packet list says which of the two it is. The same data is at `/api/sources`.
+
 ## SOS alarm, team status and Go dark
 
 ### SOS alarm
@@ -124,7 +142,7 @@ Pick a **check-in interval** for a team (15 minutes to 24 hours) to be warned wh
 **Station → Go dark** (admins only) is one switch for when the station must stay quiet.
 
 - **Stops transmitting:** messages, field reports, fleet checks, clock sync, bulk settings, traces, route finding and radio sharing.
-- **Cuts every outgoing connection:** alerts, MQTT, Home Assistant, PostgreSQL, meshmayhem.org sharing, linked stations, the public map, map and elevation downloads, and update checks.
+- **Cuts every outgoing connection:** alerts, MQTT, Home Assistant, PostgreSQL, meshmayhem.org sharing, linked stations, the public map, map and elevation downloads, weather radar, and update checks.
 - **Keeps working:** receiving, storing packets, and the dashboard on your own network.
 - It stays set through a restart or a power cut, until an admin presses **Go live**. A banner on every page says the station is dark.
 - **An SOS while dark** still raises the alarm on screen. It is not sent to Discord, ntfy or a webhook. If nobody has acknowledged it when you go live, it is sent then, marked as held back.

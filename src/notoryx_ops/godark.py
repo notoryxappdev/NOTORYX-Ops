@@ -8,7 +8,7 @@ dashboard keeps working on the local network. What stops:
   * radio sharing, so no app can key the radio through the station;
   * every flow listed in privacy.py: alerts to Discord, ntfy or a webhook, MQTT feeds,
     Home Assistant, the PostgreSQL archive, both meshmayhem.org summaries, linked stations,
-    the public map, elevation and base map downloads, and update checks.
+    the public map, elevation and base map downloads, weather radar, and update checks.
 
 The switch is saved in the station's database, so a restart, a crash or a power cut leaves
 the station dark until someone turns it back on with "Go live".

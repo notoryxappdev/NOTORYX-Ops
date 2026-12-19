@@ -168,7 +168,7 @@ tr.sel td { background: var(--accent-bg); }
 .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .replay { left: 12px; right: 364px; bottom: 12px; display: flex; align-items: center; gap: 10px; }
 .replay input[type="range"] { flex: 1; }
-.legend { left: 12px; top: 12px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+.legend { left: 12px; top: 12px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; max-height: calc(100% - 120px); overflow-y: auto; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
 
 .heat { display: grid; grid-template-columns: 40px repeat(24, minmax(0, 1fr)); gap: 2px; font-size: 11px; }
