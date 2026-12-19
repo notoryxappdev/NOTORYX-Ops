@@ -221,3 +221,39 @@ def what_if(store: Store, link_ids: list[str], hours: int = 24, now: float | Non
         "newly_reachable": [{"id": k, "name": name(k)} for k in new_reach[:60]],
         "newly_reachable_total": len(new_reach),
     }
+
+
+def outage(store: Store, unavailable_ids: list[str], hours: int = 24,
+           now: float | None = None) -> dict[str, Any]:
+    """Model a maintenance outage on the observed graph without changing the station.
+
+    Counts are structural estimates, not verified radio routes. Previously
+    unreachable nodes and selected unavailable nodes are not collateral losses.
+    """
+    if len(unavailable_ids) > 10:
+        raise ValueError("Select at most 10 unavailable nodes or observers")
+    now = time.time() if now is None else now
+    nodes, _edges, adj = _build(store, hours, now)
+    selected = set(unavailable_ids)
+    unavailable = selected & adj.keys()
+    observers = sorted(k for k in adj if k.startswith("obs:"))
+    before = _reach(adj, observers) & nodes.keys()
+    after_adj = {k: neighbours - unavailable for k, neighbours in adj.items() if k not in unavailable}
+    after = _reach(after_adj, observers) & nodes.keys()
+    lost = sorted(before - after - unavailable)
+
+    def describe(k: str) -> dict[str, str]:
+        return {"id": k, "name": k[4:] if k.startswith("obs:") else (nodes.get(k) or {}).get("name") or k[:8]}
+
+    return {
+        "hours": hours,
+        "unavailable": [describe(k) for k in sorted(unavailable)],
+        "unknown_count": len(selected - unavailable),
+        "reachable_before": len(before),
+        "reachable_after": len(after),
+        "selected_reachable_nodes": len(before & unavailable),
+        "additional_unreachable": len(lost),
+        "unreachable": [describe(k) for k in lost[:100]],
+        "observers_before": len(observers),
+        "observers_after": len(set(observers) - unavailable),
+    }
