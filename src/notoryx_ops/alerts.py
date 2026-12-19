@@ -16,6 +16,7 @@ from . import battery, godark
 from .config import Config
 from .ingest import Hub
 from .net import urlopen
+from .polltrend import poll_trend, WINDOW
 from .store import NODE_NOT_IGNORED, Store
 
 log = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ class Alerts:
         cfg = self.cfg
         for rep in self.store.repeaters():
             if not rep["enabled"] or self.store.is_ignored(rep["public_key"]):
+                self._clear("poll_degradation", rep["public_key"])
                 continue
             subj, name = rep["public_key"], rep["name"]
             node = self.store.one("SELECT last_advert FROM nodes WHERE public_key = ?", (subj,))
@@ -132,6 +134,19 @@ class Alerts:
                     self._clear("battery_falling", subj)
                 self.check_forecast(rep, v, now)
             self.check_clock(rep, now)
+            if rep.get("watch_only"):
+                self._clear("poll_degradation", subj)
+            else:
+                trend = poll_trend(self.store.q(
+                    "SELECT polled_at, ok FROM repeater_status WHERE repeater_id = ? AND polled_at >= ? AND polled_at <= ?",
+                    (rep["id"], now - 2 * WINDOW, now)), now)
+                if trend and trend["degrading"]:
+                    self._raise("poll_degradation", subj, "warning",
+                                f"{name} poll success fell from {trend['baseline']:.0%} to "
+                                f"{trend['current']:.0%} across consecutive 24 h windows "
+                                f"({trend['prior_count']}/{trend['recent_count']} attempts)")
+                elif trend and trend["recovered"]:
+                    self._clear("poll_degradation", subj)
 
             want = version_tuple(cfg.expected_firmware)
             fw = self.store.one(
