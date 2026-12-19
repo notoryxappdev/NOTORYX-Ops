@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "notoryx-ops-reticulum"
+version = "0.1.0"
+description = "Reticulum add-on for NOTORYX Ops: LXMF direct messages with delivery proof"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+  "notoryx-ops>=0.1.41",
+  # Reticulum and LXMF are under the Reticulum License (MIT terms plus use conditions); see README.
+  "rns>=1.6,<2",
+  "lxmf>=1.3,<2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "httpx>=0.27", "ruff>=0.6"]
+
+[project.entry-points."notoryx_ops.addons"]
+reticulum = "notoryx_ops_reticulum:addon"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/notoryx_ops_reticulum"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]

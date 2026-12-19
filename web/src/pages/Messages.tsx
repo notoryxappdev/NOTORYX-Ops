@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ago, api, clock, useApi, useLive } from "../api";
 import { useMe } from "../auth";
+import { MeshTabs, useMeshTab } from "../components/Meshtastic";
+import { MeshtasticDms } from "../components/MeshtasticDms";
+import { ReticulumDms } from "../components/ReticulumDms";
 
 type Dm = {
   id: number;
@@ -26,6 +29,26 @@ type Contact = { public_key: string; name: string | null; node_type: string | nu
 const MAX_BYTES = 150;
 
 export default function Messages() {
+  const [mesh, setMesh, meshes] = useMeshTab(["meshcore", "meshtastic", "reticulum"]);
+  return (
+    <>
+      <div className="top">
+        <h1>Messages</h1>
+        <MeshTabs mesh={mesh} onChange={setMesh} meshes={meshes} />
+        <span className="muted small">
+          {mesh === "meshtastic"
+            ? "Direct messages through the station's Meshtastic radio, with delivery receipts from the recipient."
+            : mesh === "reticulum"
+              ? "End-to-end encrypted LXMF messages over Reticulum, with the recipient's delivery proof."
+              : "Direct messages through the station radio, with delivery receipts and who passed each one on."}
+        </span>
+      </div>
+      {mesh === "meshtastic" ? <MeshtasticDms /> : mesh === "reticulum" ? <ReticulumDms /> : <MeshCoreMessages />}
+    </>
+  );
+}
+
+function MeshCoreMessages() {
   const [params, setParams] = useSearchParams();
   const sel = params.get("to")?.toLowerCase() || null;
   const { data, reload } = useApi<{ conversations: Convo[]; unread: number; radio: { connected: boolean; shared: boolean } }>("/api/dms", 30000);
@@ -33,7 +56,7 @@ export default function Messages() {
   const [node, setNode] = useState<any>(null);
   const [picking, setPicking] = useState(false);
   const end = useRef<HTMLDivElement>(null);
-  const select = (key: string | null) => setParams(key ? { to: key } : {});
+  const select = (key: string | null) => setParams(key ? { to: key } : {});  // also leaves the other meshes' tabs
 
   useEffect(() => {
     if (!sel) return;
@@ -66,10 +89,6 @@ export default function Messages() {
 
   return (
     <>
-      <div className="top">
-        <h1>Messages</h1>
-        <span className="muted small">Direct messages through the station radio, with delivery receipts and who passed each one on.</span>
-      </div>
       {data && !data.radio.connected && <div className="card warn small">The station radio isn't connected. Messages can be read, not sent.</div>}
       {data?.radio.shared && <div className="card warn small">An app is using the station radio through radio sharing. New messages show up in that app until it disconnects.</div>}
       <div className="grid2" style={{ gridTemplateColumns: "minmax(220px, 300px) minmax(0, 1fr)" }}>

@@ -13,7 +13,7 @@ export default function Channels() {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const channel = sel ?? data?.channels?.[0]?.name ?? null;
   const [keys, setKeys] = useState<SarnegKeys | null>(() => loadKeys());
-  const [mesh, setMesh, hasMt] = useMeshTab();
+  const [mesh, setMesh, meshes] = useMeshTab();
   const chat = useStickToEnd<HTMLDivElement>(`${mesh}:${channel}`, msgs);
   // Which channels the station radio itself holds. Ops can read a channel from its key alone, but the radio
   // can only send on one it has in a slot.
@@ -45,7 +45,7 @@ export default function Channels() {
     <>
       <div className="top">
         <h1>Channels</h1>
-        {hasMt && <MeshTabs mesh={mesh} onChange={setMesh} />}
+        <MeshTabs mesh={mesh} onChange={setMesh} meshes={meshes} />
         <span className="muted small">
           {mesh === "meshtastic" ? "Channels on the station's Meshtastic radio." : "Group messages for channels whose keys are in the station settings."}
         </span>

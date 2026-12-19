@@ -24,7 +24,8 @@ NOTORYX Ops runs on a Raspberry Pi, a Mac (as its own app window) or in Docker, 
 - **Accounts and integrations:** optional sign-in with viewer, operator and admin roles (the admin token keeps working for scripts), GeoJSON and GPX exports, Prometheus metrics at `/metrics`, a read-only public map at `/public` with rounded positions (off by default), Home Assistant sensors over MQTT discovery, and a PostgreSQL archive (`pip install "notoryx-ops[postgres]"`).
 - **Sharing, only if you turn it on:** nothing the radio hears leaves the station by default, and the Station page lists every outgoing connection. Two switches add your station to public numbers: 7-day counts to a stats relay every 15 minutes, and a 5-minute summary to sentinel.meshmayhem.org (packets heard, best signal, most hops and short scrambled node IDs) for the "NOTORYX network" numbers on meshmayhem.org. Neither sends names, messages, keys or positions. See [What the station sends out](docs/USER_GUIDE.md#what-the-station-sends-out).
 - **Looks:** BLACKOUT (the default), Aurora, Ember, Nebula, Graphite and Sandstone. The map, node, route, signal and chart colours change with the look.
-- **Meshtastic add-on (optional, GPL-3.0):** remote admin of Meshtastic nodes over the air, settings templates with compliance checks, and a Meshtastic⇄MeshCore channel bridge. See [the add-on](addons/meshtastic/).
+- **Meshtastic add-on (optional, GPL-3.0):** remote admin of Meshtastic nodes over the air, settings templates with compliance checks, a Meshtastic⇄MeshCore channel bridge, and direct messages with delivery receipts. See [the add-on](addons/meshtastic/).
+- **Reticulum add-on (optional):** a Reticulum address for the station and end-to-end encrypted LXMF direct messages with delivery proof, over the local network or hubs you choose. See [the add-on](addons/reticulum/).
 
 ## Screenshots
 
@@ -70,6 +71,7 @@ Demo mode fills the dashboard with made-up traffic and a pretend fleet. Nothing 
 | `src/notoryx_ops/field.py` | Field reports, teams, position tracks, surveys |
 | `src/notoryx_ops/addons.py` | Loader for optional add-on packages |
 | `addons/meshtastic/` | Meshtastic add-on (GPL-3.0, its own package) |
+| `addons/reticulum/` | Reticulum add-on (MIT, its own package; installs Reticulum and LXMF) |
 | `src/notoryx_ops/auth.py` | Accounts, roles and sign-in sessions |
 | `src/notoryx_ops/integrations.py` | Exports, metrics, public map, Home Assistant, PostgreSQL |
 | `src/notoryx_ops/netstats.py` | Opt-in 7-day counts for a stats relay |
@@ -106,7 +108,7 @@ All code here is written from scratch. Ideas may come from other mesh tools, but
 
 MIT. See [LICENSE](LICENSE).
 
-**Add-ons** are separate packages with their own licence. The optional [Meshtastic add-on](addons/meshtastic/) (remote admin, templates and compliance checks, and a Meshtastic⇄MeshCore bridge) is GPL-3.0 because it uses the Meshtastic Python library; NOTORYX Ops works without it, and its own code stays MIT.
+**Add-ons** are separate packages with their own licence. The optional [Meshtastic add-on](addons/meshtastic/) (remote admin, templates and compliance checks, and a Meshtastic⇄MeshCore bridge) is GPL-3.0 because it uses the Meshtastic Python library; NOTORYX Ops works without it, and its own code stays MIT. The optional [Reticulum add-on](addons/reticulum/) is MIT itself, but installs Reticulum and LXMF, which are under the Reticulum License (MIT terms plus conditions on use).
 
 Elevation data: Copernicus DEM, © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA. Tiles are downloaded on first use of an area; nothing is bundled.
 

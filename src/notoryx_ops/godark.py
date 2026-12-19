@@ -118,6 +118,9 @@ BLOCKED: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = tuple(
         (("POST",), r"^/api/addons/[^/]+/send$"),
         (("GET", "POST"), r"^/api/addons/[^/]+/nodes/\d+/"),
         (("POST",), r"^/api/addons/[^/]+/templates/\d+/(check|apply)$"),
+        # Any add-on: sending a direct message (not marking one read), and announcing on a network.
+        (("POST",), r"^/api/addons/[^/]+/dms/[^/]+$"),
+        (("POST",), r"^/api/addons/[^/]+/announce$"),
     )
 )
 

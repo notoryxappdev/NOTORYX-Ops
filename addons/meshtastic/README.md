@@ -3,6 +3,7 @@
 An optional add-on that gives a NOTORYX Ops station its own Meshtastic radio:
 
 - **Nodes:** the Meshtastic nodes your radio has heard.
+- **Direct messages** on the Messages page (Meshtastic tab), with proof of delivery from the radio itself: *sent*, *passed on* (a neighbour relayed it), *delivered* (the recipient's receipt, with the round trip time and how many hops it came back over), *not delivered* (with the firmware's reason, such as no route or the duty-cycle limit) or *no receipt*. **Reply** on an incoming message answers it as a threaded reply other Meshtastic apps understand. Click a sender's name on a Meshtastic channel to message them privately.
 - **Remote admin** over the air with PKI admin (firmware 2.5 and newer): read device, LoRa, position, power and other settings, change them after seeing exactly what will change, rename a node, mark one relay as a favourite on another, and reboot.
 - **Templates and compliance checks:** save the settings your relays should have, check a set of nodes against them, and apply them one node at a time with a pause between nodes to save airtime.
 - **Bridge (off by default):** pass channel messages between a Meshtastic channel and a MeshCore channel. Only channel messages cross, never direct messages. Bridged text is tagged `[MT]` or `[MC]`, tagged text is never forwarded again, and a per-minute limit protects airtime.

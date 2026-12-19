@@ -60,6 +60,11 @@ class SendIn(BaseModel):
     text: str = Field(min_length=1, max_length=400)
 
 
+class DmIn(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
+    reply_to: int | None = Field(default=None, ge=0, le=0xFFFFFFFF)
+
+
 class ChangeIn(BaseModel):
     changes: dict[str, Any] = Field(min_length=1, max_length=30)
     confirm: bool = False
@@ -188,33 +193,90 @@ def router(addon) -> APIRouter:
 
     sent_times: list[float] = []
 
-    @r.post("/send")
-    async def send(body: SendIn, request: Request):
-        """Send a channel message through the station's Meshtastic radio."""
-        need(request, "operator")
-        text = " ".join(body.text.split())
-        if not text:
-            raise HTTPException(400, "Type a message first.")
-        if len(text.encode()) > MAX_TEXT:
-            raise HTTPException(400, f"That's too long for one Meshtastic message. Keep it under {MAX_TEXT} bytes.")
-        if body.channel not in {c["index"] for c in addon.link.channels()}:
-            raise HTTPException(404, "The Meshtastic radio has no such channel.")
+    def spend_airtime() -> None:
+        """One budget for everything typed into the dashboard: channel posts and direct messages."""
         now = time.time()
         sent_times[:] = [t for t in sent_times if now - t < 600]
         if sent_times and now - sent_times[-1] < 3:
             raise HTTPException(429, "Wait a few seconds between messages to save airtime.")
         if len(sent_times) >= 20:
             raise HTTPException(429, "That's 20 messages in 10 minutes. Wait a bit to save airtime.")
+        sent_times.append(now)
+
+    def clean_text(raw: str) -> str:
+        text = " ".join(raw.split())
+        if not text:
+            raise HTTPException(400, "Type a message first.")
+        if len(text.encode()) > MAX_TEXT:
+            raise HTTPException(400, f"That's too long for one Meshtastic message. Keep it under {MAX_TEXT} bytes.")
+        return text
+
+    @r.post("/send")
+    async def send(body: SendIn, request: Request):
+        """Send a channel message through the station's Meshtastic radio."""
+        need(request, "operator")
+        text = clean_text(body.text)
+        if body.channel not in {c["index"] for c in addon.link.channels()}:
+            raise HTTPException(404, "The Meshtastic radio has no such channel.")
+        spend_airtime()
         try:
             await asyncio.to_thread(addon.link.send_text, text, body.channel)
         except Exception as exc:  # noqa: BLE001
+            sent_times.pop()  # nothing went out, so it costs no airtime
             raise HTTPException(503, f"The Meshtastic radio didn't send it: {exc}") from exc
-        sent_times.append(now)
         me = addon.link.my_node() or {}
         addon.add_message(sent=True, channel=body.channel, from_num=addon.link.my_num(), from_id=me.get("id") or "station",
                           from_name=me.get("long_name"), to_num=None, text=text, hops=0, snr=None, rssi=None, packet_id=None)
         addon.station.store.audit("meshtastic_send", {"channel": body.channel, "length": len(text)})
         return {"sent": True}
+
+    # ---- direct messages ---------------------------------------------------------------
+    def peer(num_or_id: str) -> int:
+        """A node number from the address: decimal (305419896) or a node ID (!12345678)."""
+        raw = num_or_id.strip().lower()
+        try:
+            num = int(raw[1:], 16) if raw.startswith("!") else int(raw)
+        except ValueError as exc:
+            raise HTTPException(400, "That isn't a Meshtastic node ID.") from exc
+        if not 0 < num < 0xFFFFFFFF:
+            raise HTTPException(400, "That isn't a Meshtastic node ID.")
+        return num
+
+    @r.get("/dms")
+    def dm_list(request: Request):
+        need(request, "viewer")
+        return {"conversations": addon.dms.conversations(), "unread": addon.dms.unread(),
+                "radio": {"connected": addon.link.connected, "dark": addon.is_dark()}}
+
+    @r.get("/dms/{node}")
+    def dm_thread(node: str, request: Request, limit: int = 300):
+        need(request, "viewer")
+        num = peer(node)
+        known = {n["num"]: n for n in addon.link.nodes()} if addon.link.connected else {}
+        return {"messages": addon.dms.thread(num, limit), "node": known.get(num)}
+
+    @r.post("/dms/{node}/read")
+    def dm_read(node: str, request: Request):
+        need(request, "viewer")
+        addon.dms.mark_read(peer(node))
+        return {"ok": True}
+
+    @r.post("/dms/{node}")
+    async def dm_send(node: str, body: DmIn, request: Request):
+        """Send a direct message that asks the recipient for a receipt."""
+        need(request, "operator")
+        num = peer(node)
+        text = clean_text(body.text)
+        if num == addon.link.my_num():
+            raise HTTPException(400, "That's the station's own radio.")
+        spend_airtime()
+        try:
+            dm = await addon.dms.send(num, text, reply_to=body.reply_to)
+        except RuntimeError as exc:
+            sent_times.pop()  # nothing went out, so it costs no airtime
+            raise HTTPException(503, f"The Meshtastic radio didn't send it: {exc}") from exc
+        addon.station.store.audit("meshtastic_dm", {"to": f"!{num:08x}", "length": len(text)})
+        return dm
 
     # ---- remote admin (every call goes over the air) -----------------------------------
     @r.get("/nodes/{num}/metadata")

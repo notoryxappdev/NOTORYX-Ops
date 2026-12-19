@@ -61,6 +61,8 @@ jobs:
           (cd dk && zip -qr ../out/notoryx-ops-$V-docker.zip notoryx-ops-$V-docker)
           # The Meshtastic add-on is GPL-3.0 and ships as its own wheel, never inside the MIT bundles above.
           python -m build --wheel --outdir addon-dist addons/meshtastic
+          # So does the Reticulum add-on: its own code is MIT, but it pulls in rns and lxmf (Reticulum License).
+          python -m build --wheel --outdir addon-dist addons/reticulum
           cp addon-dist/*.whl out/
       - uses: actions/upload-artifact@v4
         with:

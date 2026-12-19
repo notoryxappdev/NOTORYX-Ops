@@ -25,9 +25,11 @@ def node_id(num: int) -> str:
 
 class MeshtasticLink:
     def __init__(self, settings: dict[str, Any], on_text: Callable[[dict[str, Any]], None] | None = None,
-                 iface_factory: Callable[[dict[str, Any]], Any] | None = None):
+                 iface_factory: Callable[[dict[str, Any]], Any] | None = None,
+                 on_routing: Callable[[dict[str, Any]], None] | None = None):
         self.settings = settings
         self.on_text = on_text
+        self.on_routing = on_routing
         self._factory = iface_factory
         self.iface = None
         self.state = "off"
@@ -68,6 +70,7 @@ class MeshtasticLink:
                 from pubsub import pub
 
                 pub.unsubscribe(self._on_receive, "meshtastic.receive.text")
+                pub.unsubscribe(self._on_routing_packet, "meshtastic.receive.routing")
                 pub.unsubscribe(self._on_lost, "meshtastic.connection.lost")
             except Exception:  # noqa: BLE001
                 pass
@@ -105,6 +108,8 @@ class MeshtasticLink:
                     from pubsub import pub
 
                     pub.subscribe(self._on_receive, "meshtastic.receive.text")
+                    # Acknowledgements and errors for direct messages arrive as routing packets.
+                    pub.subscribe(self._on_routing_packet, "meshtastic.receive.routing")
                     pub.subscribe(self._on_lost, "meshtastic.connection.lost")
                 except ImportError:  # pragma: no cover - test fakes
                     pass
@@ -133,6 +138,12 @@ class MeshtasticLink:
             return
         if self.on_text and self._loop:
             self._loop.call_soon_threadsafe(self.on_text, packet)
+
+    def _on_routing_packet(self, packet: dict[str, Any], interface=None, **_kw) -> None:
+        if interface is not None and interface is not self.iface:
+            return
+        if self.on_routing and self._loop:
+            self._loop.call_soon_threadsafe(self.on_routing, packet)
 
     # ---- what the radio knows ------------------------------------------------------
     def my_num(self) -> int | None:
@@ -195,6 +206,18 @@ class MeshtasticLink:
         if not self.connected:
             raise RuntimeError("The Meshtastic radio isn't connected.")
         self.iface.sendText(text, channelIndex=int(channel_index))
+
+    def send_direct(self, text: str, dest_num: int, reply_id: int | None = None) -> int:
+        """Send a direct message that asks for an acknowledgement. Returns its packet id."""
+        if self.is_dark():
+            raise RuntimeError("The station is dark, so it isn't transmitting. An admin can turn that off with Go live.")
+        if not self.connected:
+            raise RuntimeError("The Meshtastic radio isn't connected.")
+        # No onResponse: the library drops its handler after the first ack, which is often the relay's
+        # implicit one. Routing packets are followed through pubsub instead, so the recipient's own
+        # receipt is not missed.
+        packet = self.iface.sendText(text, destinationId=int(dest_num), wantAck=True, replyId=reply_id)
+        return int(packet.id)
 
     def info(self) -> dict[str, Any]:
         return {"transport": self.transport, "state": self.state, "error": self.error,

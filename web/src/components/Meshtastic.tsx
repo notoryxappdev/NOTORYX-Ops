@@ -6,39 +6,49 @@ import { useStickToEnd } from "../chatScroll";
 import { appendMt, type MtMsg } from "../chat";
 import { useUnread } from "../useUnread";
 
-export type Mesh = "meshcore" | "meshtastic";
+export type Mesh = "meshcore" | "meshtastic" | "reticulum";
 const BASE = "/api/addons/meshtastic";
+const MESH_LABEL: Record<Mesh, string> = { meshcore: "MeshCore", meshtastic: "Meshtastic", reticulum: "Reticulum" };
+
+/** Ids of the add-ons loaded on this station. */
+export function useAddonIds(): string[] {
+  const { data } = useApi<any[]>("/api/addons");
+  return useMemo(() => (data || []).map((a) => a.id), [data]);
+}
 
 /** Whether the Meshtastic add-on is installed and loaded on this station. */
 export function useMeshtasticAddon(): boolean {
-  const { data } = useApi<any[]>("/api/addons");
-  return !!data?.some((a) => a.id === "meshtastic");
+  return useAddonIds().includes("meshtastic");
 }
 
-/** MeshCore / Meshtastic tabs for a page, kept in the address (?mesh=meshtastic) so they can be linked. */
-export function useMeshTab(): [Mesh, (m: Mesh) => void, boolean] {
-  const has = useMeshtasticAddon();
+/** Mesh tabs for a page, kept in the address (?mesh=meshtastic) so they can be linked. MeshCore is
+ *  always there; another mesh only when its add-on is loaded and the page offers it. */
+export function useMeshTab(offered: Mesh[] = ["meshcore", "meshtastic"]): [Mesh, (m: Mesh) => void, Mesh[]] {
+  const ids = useAddonIds();
   const [params, setParams] = useSearchParams();
-  const mesh: Mesh = has && params.get("mesh") === "meshtastic" ? "meshtastic" : "meshcore";
+  const meshes = offered.filter((m) => m === "meshcore" || ids.includes(m));
+  const want = params.get("mesh") as Mesh | null;
+  const mesh: Mesh = want && meshes.includes(want) ? want : "meshcore";
   const set = (m: Mesh) => {
     const p = new URLSearchParams(params);
-    if (m === "meshtastic") p.set("mesh", "meshtastic");
-    else p.delete("mesh");
+    if (m === "meshcore") p.delete("mesh");
+    else p.set("mesh", m);
+    p.delete("node");
+    p.delete("peer");
     setParams(p, { replace: true });
   };
-  return [mesh, set, has];
+  return [mesh, set, meshes];
 }
 
-export function MeshTabs({ mesh, onChange, counts }: { mesh: Mesh; onChange: (m: Mesh) => void; counts?: Partial<Record<Mesh, number>> }) {
-  const tab = (m: Mesh, label: string) => (
-    <button type="button" role="tab" aria-selected={mesh === m} className={mesh === m ? "on" : ""} onClick={() => onChange(m)}>
-      {label}{counts?.[m] != null ? ` (${counts[m]})` : ""}
-    </button>
-  );
+export function MeshTabs({ mesh, onChange, meshes, counts }: { mesh: Mesh; onChange: (m: Mesh) => void; meshes: Mesh[]; counts?: Partial<Record<Mesh, number>> }) {
+  if (meshes.length < 2) return null;
   return (
     <div className="seg" role="tablist" aria-label="Mesh">
-      {tab("meshcore", "MeshCore")}
-      {tab("meshtastic", "Meshtastic")}
+      {meshes.map((m) => (
+        <button key={m} type="button" role="tab" aria-selected={mesh === m} className={mesh === m ? "on" : ""} onClick={() => onChange(m)}>
+          {MESH_LABEL[m]}{counts?.[m] != null ? ` (${counts[m]})` : ""}
+        </button>
+      ))}
     </div>
   );
 }
@@ -162,7 +172,11 @@ export function MeshtasticChannels() {
             {msgs.map((m) => (
               <div className={m.sent ? "msg own" : "msg"} key={m.id}>
                 <div className="row">
-                  <span className="who">{m.sent ? "This station" : m.from_name || m.from_id}</span>
+                  <span className="who">
+                    {m.sent || m.from_num == null ? (m.sent ? "This station" : m.from_name || m.from_id) : (
+                      <a href={`/messages?mesh=meshtastic&node=${m.from_num}`} title="Send a direct message">{m.from_name || m.from_id}</a>
+                    )}
+                  </span>
                   <span className="faint small">{clock(m.received_at)}{m.hops != null ? ` · ${m.hops} hops` : ""}{m.snr != null ? ` · SNR ${m.snr}` : ""}</span>
                 </div>
                 <div>{m.text}</div>

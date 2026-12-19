@@ -49,6 +49,8 @@ class FakeIface:
             self.configs[n] = c
         self.sent_admin = []
         self.sent_text = []
+        self.sent_dm = []
+        self.next_packet_id = 1000
         self.favorites = {}
         self.closed = False
 
@@ -99,8 +101,14 @@ class FakeIface:
             return nak("BAD_REQUEST")
         return {"from": dest, "decoded": {"admin": {"raw": r}}}
 
-    def sendText(self, text, channelIndex=0):
-        self.sent_text.append((channelIndex, text))
+    def sendText(self, text, destinationId=0xFFFFFFFF, wantAck=False, replyId=None, channelIndex=0):
+        self.next_packet_id += 1
+        if destinationId == 0xFFFFFFFF:
+            self.sent_text.append((channelIndex, text))
+        else:
+            self.sent_dm.append({"to": destinationId, "text": text, "want_ack": wantAck, "reply_id": replyId,
+                                 "id": self.next_packet_id})
+        return SimpleNamespace(id=self.next_packet_id)
 
     def close(self):
         self.closed = True

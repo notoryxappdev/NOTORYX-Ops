@@ -85,3 +85,37 @@ def test_addon_settings_toml_skips_odd_values(tmp_path):
     back = config.load(cfg.path)
     assert back.addons["x"] == {"a": 1, "b": "two", "c": True, "d": ["e", 3]}
     assert back.addons_disabled == ["y"]
+
+
+class Talker(Dummy):
+    """An add-on that sends something out of the station on its own."""
+
+    id, name = "talker", "Talker"
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.dark_calls = []
+
+    def flows(self):
+        return [{"id": "chat", "name": "Talker chat", "sends": "Messages you type.", "radio_data": True,
+                 "on": bool(self.ctx.settings.get("enabled")), "setting": "Talker page"}]
+
+    async def on_dark(self, dark):
+        self.dark_calls.append(dark)
+
+
+def test_addon_flows_are_listed_and_cut_and_addons_hear_go_dark(tmp_path):
+    cfg = Config(path=tmp_path / "c.toml", data_dir=tmp_path, demo=True, stagger_seconds=0)
+    st = Station(cfg, addon_factories=[("talker", lambda ctx: Talker(ctx)), ("dummy", lambda ctx: Dummy(ctx))])
+    with TestClient(create_app(cfg, st)) as c:
+        talker = st.addons[0]
+        (flow,) = [f for f in c.get("/api/privacy").json()["flows"] if f["id"].startswith("addon:")]
+        assert flow == {"id": "addon:talker:chat", "name": "Talker chat", "sends": "Messages you type.",
+                        "radio_data": True, "on": False, "setting": "Talker page", "cut": False}
+        talker.ctx.settings["enabled"] = True
+        assert c.post("/api/dark", json={"dark": True}).json()["dark"] is True
+        (flow,) = [f for f in c.get("/api/privacy").json()["flows"] if f["id"].startswith("addon:")]
+        assert flow["on"] and flow["cut"]
+        c.post("/api/dark", json={"dark": True})  # already dark: not told again
+        c.post("/api/dark", json={"dark": False})
+        assert talker.dark_calls == [True, False]
