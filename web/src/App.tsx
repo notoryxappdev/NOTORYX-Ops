@@ -14,6 +14,7 @@ import Survey from "./pages/Survey";
 import { batteryPercent } from "./battery";
 import { signOut, useMe } from "./auth";
 import { lazyPage } from "./lazyPage";
+import { moveGroup, workspaceOrder } from "./workspace";
 const LiveMap = lazyPage(() => import("./pages/LiveMap"));
 const Packets = lazyPage(() => import("./pages/Packets"));
 const Nodes = lazyPage(() => import("./pages/Nodes"));
@@ -54,7 +55,18 @@ export default function App() {
   return <><SosAlarm /><Dashboard /></>;
 }
 
+const GROUPS = NAV.map(([group]) => group);
+const WORKSPACE_KEY = "notoryx.ops.workspace-order.v1";
+
 function Dashboard() {
+  const [order, setOrder] = useState(() => {
+    try { return workspaceOrder(GROUPS, JSON.parse(localStorage.getItem(WORKSPACE_KEY) || "null")); }
+    catch { return [...GROUPS]; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(WORKSPACE_KEY, JSON.stringify(order)); } catch { /* storage may be unavailable */ }
+  }, [order]);
+  const orderedNav = order.map((group) => NAV.find(([name]) => name === group)!).filter(Boolean);
   const me = useMe();
   const live = useConnected();
   const { data: open } = useApi<any[]>("/api/alerts?open=true", 30000);
@@ -89,7 +101,7 @@ function Dashboard() {
           <img src="/icon.svg" alt="" />
           <span>NOTORYX Ops</span>
         </div>
-        {NAV.map(([group, items]) => (
+        {orderedNav.map(([group, items]) => (
           <div key={group} className="navgroup" role="group" aria-labelledby={`nav-${group}`}>
             <div className="navhead" id={`nav-${group}`}>{group}</div>
             {items.map(([to, label]) => (
@@ -126,6 +138,20 @@ function Dashboard() {
               </span>
             </NavLink>
           )}
+          <details style={{ marginBottom: 8 }}>
+            <summary>Customize workspace</summary>
+            <div className="small muted">Reorder page groups on this device.</div>
+            {order.map((group, index) => (
+              <div className="row" key={group}>
+                <span style={{ flex: 1 }}>{group}</span>
+                <button className="small" aria-label={`Move ${group} up`} disabled={index === 0}
+                  onClick={() => setOrder((old) => moveGroup(old, group, -1))}>↑</button>
+                <button className="small" aria-label={`Move ${group} down`} disabled={index === order.length - 1}
+                  onClick={() => setOrder((old) => moveGroup(old, group, 1))}>↓</button>
+              </div>
+            ))}
+            <button className="small" onClick={() => setOrder([...GROUPS])}>Reset workspace</button>
+          </details>
           <LookButton />
           <div style={{ marginTop: 8 }}>{info?.name || "Station"}</div>
           <div>
