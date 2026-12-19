@@ -146,7 +146,8 @@ def links(store: Store, hours: int = 24, now: float | None = None) -> list[dict[
     keyed = {n["public_key"]: n for n in nodes}
     for rep in store.q("SELECT id, public_key FROM repeaters"):
         st = store.one("SELECT neighbours FROM repeater_status WHERE repeater_id = ? AND neighbours IS NOT NULL"
-                       " ORDER BY polled_at DESC LIMIT 1", (rep["id"],))
+                       " AND ok = 1 AND polled_at >= ? AND polled_at <= ?"
+                       " ORDER BY polled_at DESC, id DESC LIMIT 1", (rep["id"], now - hours * 3600, now))
         me = keyed.get(rep["public_key"])
         if not st or not me:
             continue
