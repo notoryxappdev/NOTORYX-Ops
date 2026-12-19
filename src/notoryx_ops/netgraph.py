@@ -135,6 +135,15 @@ def _cuts(adj: dict[str, set[str]], skip: str | None = None) -> tuple[dict[str, 
     return out, reachable
 
 
+def resilience(reachable: set[str], cuts: dict[str, list[str]], known: set[str]) -> dict[str, Any]:
+    """Share of observed reachable known nodes not exposed to single-node collateral loss."""
+    observed = reachable & known
+    exposed = observed & {key for lost in cuts.values() for key in lost}
+    return {"score": round(100 * (len(observed) - len(exposed)) / len(observed)) if observed else None,
+            "observed": len(observed), "exposed": len(exposed),
+            "worst_loss": max((len(observed.intersection(lost)) for lost in cuts.values()), default=0)}
+
+
 def graph(store: Store, hours: int = 24, now: float | None = None) -> dict[str, Any]:
     """Nodes, links with quality, and the single points of failure, for the link map and the Mesh Doctor."""
     now = now or time.time()
@@ -163,6 +172,7 @@ def graph(store: Store, hours: int = 24, now: float | None = None) -> dict[str, 
         "nodes": out_nodes,
         "links": edges,
         "single_points": spof,
+        "resilience": resilience(reachable, cuts, set(nodes)),
         "summary": {"nodes": len(out_nodes), "links": len(edges), "weak_links": len(weak),
                     "single_points": len(spof), "observers": len(observers),
                     "reachable": len([r for r in reachable if not r.startswith("obs:")])},

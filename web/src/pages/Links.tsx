@@ -9,7 +9,7 @@ import { currentTheme, nodeColor, onTheme } from "../themes";
 type GNode = { id: string; name: string; kind: string; lat: number | null; lon: number | null; degree: number };
 type GLink = { a: string; b: string; count: number; snr: number | null; quality: string; source: string };
 type Spof = { id: string; name: string; cuts_off: number; cut_off: { id: string; name: string }[] };
-type Graph = { hours: number; nodes: GNode[]; links: GLink[]; single_points: Spof[]; summary: Record<string, number> };
+type Graph = { hours: number; nodes: GNode[]; links: GLink[]; single_points: Spof[]; resilience?: { score: number | null; observed: number; exposed: number; worst_loss: number }; summary: Record<string, number> };
 
 type Outage = {
   reachable_before: number;
@@ -276,6 +276,13 @@ export default function Links() {
             <div><strong className={s.single_points ? "t-bad" : ""}>{s.single_points}</strong><span>critical</span></div>
           </div>
         )}
+        {g?.resilience && (
+          <div className="small" style={{ marginTop: 8 }}>
+            <strong>Observed resilience: {g.resilience.score == null ? "No evidence" : `${g.resilience.score}%`}</strong>
+            <div className="muted">{g.resilience.exposed} of {g.resilience.observed} reachable nodes exposed to collateral loss; worst single-node outage isolates {g.resilience.worst_loss}.
+              Excludes observer failures and the failed node itself. Historical topology, not radio reliability.</div>
+          </div>
+        )}
         <div className="lk-legend" role="group" aria-label="Show links by quality">
           {QUALITY.map((q) => (
             <label key={q} className="lk-key">
@@ -287,7 +294,7 @@ export default function Links() {
         </div>
         <div className="flabel" style={{ marginTop: 10 }}>Single points of failure</div>
         {g && g.single_points.length === 0 && (
-          <div className="small muted">None. Every node the station hears has another way in.</div>
+          <div className="small muted">None detected in the selected observation window.</div>
         )}
         <div className="lk-spofs">
           {g?.single_points.map((p) => (
