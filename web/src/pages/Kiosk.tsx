@@ -3,9 +3,12 @@ import { useApi, useConnected, useLive } from "../api";
 import { batteryPercent } from "../battery";
 import LiveMap from "./LiveMap";
 import DarkBanner from "../components/DarkBanner";
+import { KIOSK_WIDGETS, kioskWidgets, type KioskWidget } from "../kioskPrefs";
 
 type Dim = "night" | "always" | "never";
 const DIM_KEY = "notoryx-ops-kiosk-dim";
+const WIDGET_KEY = "notoryx-ops-kiosk-widgets-v1";
+const WIDGET_LABELS: Record<KioskWidget, string> = { battery: "Radio battery", traffic: "Packets per minute", nodes: "Nodes today" };
 const IDLE_MS = 2 * 60 * 1000;
 
 function loadDim(): Dim {
@@ -37,6 +40,13 @@ export default function Kiosk() {
   const [awake, setAwake] = useState(true);
   const [mapKey, setMapKey] = useState(0);
   const [menu, setMenu] = useState(false);
+  const [widgets, setWidgets] = useState(() => {
+    try { return kioskWidgets(JSON.parse(localStorage.getItem(WIDGET_KEY) || "null")); }
+    catch { return kioskWidgets(null); }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(WIDGET_KEY, JSON.stringify(widgets)); } catch { /* storage unavailable */ }
+  }, [widgets]);
   const recent = useRef<number[]>([]);
   const [perMin, setPerMin] = useState(0);
   const touched = useRef(false);
@@ -100,14 +110,14 @@ export default function Kiosk() {
           <span className="dot" style={{ background: live && radio === "connected" ? "var(--ok)" : "var(--bad)" }} />
           {radio === "connected" ? "Radio on" : radio ? `Radio ${radio}` : "…"}
         </span>
-        {pct != null && (
+        {widgets.includes("battery") && pct != null && (
           <span className="kiosk-stat" title={`${(health.battery_mv / 1000).toFixed(2)} V, a guide only; reads high while charging`}
             style={{ color: pct < 20 ? "var(--bad)" : undefined }}>
             Battery {pct}%
           </span>
         )}
-        <span className="kiosk-stat">{perMin} / min</span>
-        {ov && <span className="kiosk-stat">{ov.nodes_24h} nodes today</span>}
+        {widgets.includes("traffic") && <span className="kiosk-stat">{perMin} / min</span>}
+        {widgets.includes("nodes") && ov && <span className="kiosk-stat">{ov.nodes_24h} nodes today</span>}
         {alerts && alerts.length > 0 && <span className="pill warn">{alerts.length} alert{alerts.length > 1 ? "s" : ""}</span>}
         <span style={{ flex: 1 }} />
         <span className="kiosk-clock mono">{now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
@@ -121,6 +131,16 @@ export default function Kiosk() {
               <button key={d} role="radio" aria-checked={dim === d} className={`kiosk-btn ${dim === d ? "primary" : ""}`} onClick={() => chooseDim(d)}>{l}</button>
             ))}
           </div>
+          <fieldset style={{ marginTop: 12 }}>
+            <legend>Status widgets</legend>
+            {KIOSK_WIDGETS.map((key) => <label key={key} className="row small">
+              <input type="checkbox" checked={widgets.includes(key)} onChange={(e) =>
+                setWidgets((old) => e.target.checked ? kioskWidgets([...old, key]) : old.filter((w) => w !== key))} />
+              {WIDGET_LABELS[key]}
+            </label>)}
+            <button className="kiosk-btn" onClick={() => setWidgets([...KIOSK_WIDGETS])}>Reset widgets</button>
+            <div className="small muted">Radio status, urgent alerts and clock stay visible.</div>
+          </fieldset>
           <div className="row" style={{ marginTop: 10 }}>
             <button className="kiosk-btn" onClick={() => { setMapKey((k) => k + 1); setMenu(false); }}>Back to live map</button>
             <button className="kiosk-btn" onClick={() => location.assign("/")}>Full dashboard</button>
