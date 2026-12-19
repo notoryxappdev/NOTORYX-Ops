@@ -10,7 +10,7 @@ type Row = {
 };
 type Station = { id: string; name: string; me: boolean; version: string | null; sent_at: number; repeaters: number; stale: boolean };
 type Standby = { targets: number; verified: number; unknown: number; max_age_s: number;
-  scenarios: { id: string; name: string; me: boolean; checked_here: number; retained: number; lost: number }[] };
+  scenarios: { id: string; name: string; me: boolean; checked_here: number; retained: number; lost: number; candidates?: { id: string; name: string; covered: number }[]; lost_keys?: string[] }[] };
 type View = {
   standby?: Standby;
   enabled: boolean; code_set: boolean; state: string; error: string | null; last_sent: number | null;
@@ -121,9 +121,12 @@ function Setup({ v, reload }: { v: View; reload: () => void }) {
 /** Every repeater across every linked station, soonest to run out first. */
 export default function Linked() {
   const { data: v, error, reload } = useApi<View>("/api/linked", 60000);
+  const [handoff, setHandoff] = useState("");
   if (error) return <div className="err">{error}</div>;
   if (!v) return <div className="empty loading">Loading linked stations…</div>;
   const rows = v.repeaters;
+  const plan = v.standby?.scenarios.find((s) => s.id === handoff);
+  const names = new Map(rows.map((r) => [r.key, r.name]));
   const others = v.stations.filter((s) => !s.me);
   const urgent = rows.filter((r) => r.hours_left != null && r.hours_left <= 48).length;
   const covered = rows.filter((r) => r.covered).length;
@@ -153,6 +156,25 @@ export default function Linked() {
               <td>{s.retained}</td><td className={s.lost ? "t-warn" : ""}>{s.lost}</td>
             </tr>)}</tbody>
           </table></div>
+          <label className="row small" style={{ marginTop: 12 }}>Plan a manual handoff
+            <select value={plan?.id || ""} onChange={(e) => setHandoff(e.target.value)}>
+              <option value="">Choose station to take offline</option>
+              {v.standby.scenarios.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+          {plan && <div className="note" style={{ marginTop: 8 }}>
+            <strong>{plan.name}: handoff readiness</strong>
+            <div className="small">Potential standbys, ranked by recent successful checks of the same repeaters:</div>
+            {plan.candidates?.length ? <ul>{plan.candidates.map((c) => <li key={c.id}>{c.name}: {c.covered} of {plan.checked_here}</li>)}</ul>
+              : <p className="small muted">No verified overlapping standby.</p>}
+            {plan.lost > 0 && <p className="small">No recent alternate check for {plan.lost} repeater(s): {(plan.lost_keys || []).map((k) => names.get(k) || k.slice(0, 8)).join(", ")}{plan.lost > (plan.lost_keys?.length || 0) ? " (partial list)" : ""}</p>}
+            <ol className="small">
+              <li>Confirm backup station connectivity and authorized polling access.</li>
+              <li>Have the backup operator verify current repeater checks before stopping the primary.</li>
+              <li>After recovery, verify fresh checks on the original station before resuming its normal role.</li>
+            </ol>
+            <div className="small muted">Candidates can overlap. This checklist does not grant permissions or change either station.</div>
+          </div>}
         </div>
       )}
       <div className="card tablewrap" style={{ padding: 0 }}>

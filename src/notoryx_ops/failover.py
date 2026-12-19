@@ -32,8 +32,17 @@ def standby(stations: list[dict[str, Any]], now: float, max_age: float) -> dict[
         sid = s["id"]
         remaining = set().union(*(keys for key, keys in coverage.items() if key != sid))
         lost = before - remaining
+        affected = coverage[sid]
+        candidates = [
+            {"id": candidate["id"], "name": candidate["station"],
+             "covered": len(affected & coverage[candidate["id"]])}
+            for candidate in stations if candidate["id"] != sid
+            and affected & coverage[candidate["id"]]
+        ]
+        candidates.sort(key=lambda c: (-c["covered"], c["name"].casefold(), c["id"]))
         scenarios.append({"id": sid, "name": s["station"], "me": bool(s.get("me")),
                           "checked_here": len(coverage[sid]), "retained": len(remaining),
-                          "lost": len(lost)})
+                          "lost": len(lost), "candidates": candidates,
+                          "lost_keys": sorted(lost)[:50]})
     return {"targets": len(targets), "verified": len(before), "unknown": len(targets - before),
             "max_age_s": max_age, "scenarios": scenarios}
