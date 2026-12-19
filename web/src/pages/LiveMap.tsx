@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { lowerBound, upperBound, replayBatch } from "../replayIndex";
+import { FRAME_MS, pushBounded, shouldPublish } from "../animationBudget";
 import maplibregl, { Map as MlMap, GeoJSONSource } from "maplibre-gl";
 import MapView, { fitTo, onGlobe } from "../components/MapView";
 import { getUnits, useUnits } from "../units";
@@ -188,9 +189,8 @@ export default function LiveMap() {
     }
     const color = routeColor(p.ptype);
     const now = performance.now();
-    if (pts.length >= 2) routes.current.push({ coords: pts, born: now, color });
-    else if (pts.length === 1) pings.current.push({ at: pts[0], born: now, color });
-    if (routes.current.length > 200) routes.current.splice(0, routes.current.length - 200);
+    if (pts.length >= 2) pushBounded(routes.current, { coords: pts, born: now, color });
+    else if (pts.length === 1) pushBounded(pings.current, { at: pts[0], born: now, color });
   }
 
   useLive((ev) => {
@@ -494,13 +494,20 @@ export default function LiveMap() {
   // Animation loop for routes and pings.
   useEffect(() => {
     let raf = 0;
+    let last = -Infinity;
+    let previousRoutes: GeoJSONSource | undefined;
+    let previousPings: GeoJSONSource | undefined;
+    let hadRoutes = false, hadPings = false;
     const tick = () => {
       const m = map.current;
       const now = performance.now();
-      if (m && m.getSource("routes")) {
+      const routeSource = m?.getSource("routes") as GeoJSONSource | undefined;
+      const pingSource = m?.getSource("pings") as GeoJSONSource | undefined;
+      if (routeSource && pingSource && now - last >= FRAME_MS) {
+        last = now;
         routes.current = routes.current.filter((r) => now - r.born < ROUTE_MS);
         pings.current = pings.current.filter((p) => now - p.born < ROUTE_MS);
-        (m.getSource("routes") as GeoJSONSource).setData({
+        if (shouldPublish(routes.current.length > 0, hadRoutes, previousRoutes !== routeSource)) routeSource.setData({
           type: "FeatureCollection",
           features: routes.current.map((r) => {
             const age = (now - r.born) / ROUTE_MS;
@@ -511,13 +518,17 @@ export default function LiveMap() {
             };
           }),
         });
-        (m.getSource("pings") as GeoJSONSource).setData({
+        if (shouldPublish(pings.current.length > 0, hadPings, previousPings !== pingSource)) pingSource.setData({
           type: "FeatureCollection",
           features: pings.current.map((p) => {
             const age = (now - p.born) / ROUTE_MS;
             return { type: "Feature", geometry: { type: "Point", coordinates: p.at }, properties: { color: p.color, r: 6 + age * 22, o: 1 - age } };
           }),
         });
+        hadRoutes = routes.current.length > 0;
+        hadPings = pings.current.length > 0;
+        previousRoutes = routeSource;
+        previousPings = pingSource;
       }
       raf = requestAnimationFrame(tick);
     };
