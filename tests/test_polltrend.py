@@ -1,4 +1,4 @@
-from notoryx_ops.polltrend import poll_trend, WINDOW
+from notoryx_ops.polltrend import WINDOW, poll_trend
 
 
 def samples(now, prior, recent):

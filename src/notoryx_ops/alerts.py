@@ -16,7 +16,7 @@ from . import battery, godark
 from .config import Config
 from .ingest import Hub
 from .net import urlopen
-from .polltrend import poll_trend, WINDOW
+from .polltrend import WINDOW, poll_trend
 from .store import NODE_NOT_IGNORED, Store
 
 log = logging.getLogger(__name__)
