@@ -28,6 +28,7 @@ from Crypto.Cipher import AES
 
 from . import __version__
 from .config import Config
+from .failover import standby
 from .net import urlopen
 
 log = logging.getLogger(__name__)
@@ -306,6 +307,7 @@ class LinkedStations:
                           "stale": not s["me"] and now - (s.get("received_at") or 0) > STALE_AFTER_S}
                          for s in stations],
             "repeaters": merge(stations, now), "now": now,
+            "standby": standby(stations, now, STALE_AFTER_S),
         }
 
     # ---- loop -------------------------------------------------------------

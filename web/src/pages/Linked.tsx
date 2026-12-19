@@ -9,7 +9,10 @@ type Row = {
   firmware: string | null; alerts: string[]; watch_only: boolean;
 };
 type Station = { id: string; name: string; me: boolean; version: string | null; sent_at: number; repeaters: number; stale: boolean };
+type Standby = { targets: number; verified: number; unknown: number; max_age_s: number;
+  scenarios: { id: string; name: string; me: boolean; checked_here: number; retained: number; lost: number }[] };
 type View = {
+  standby?: Standby;
   enabled: boolean; code_set: boolean; state: string; error: string | null; last_sent: number | null;
   last_sync: number | null; peers: number; relay: string; demo?: boolean; stations: Station[]; repeaters: Row[];
 };
@@ -137,6 +140,21 @@ export default function Linked() {
         <div className="tile"><div className="k">Running out in 2 days</div><div className="v" style={{ color: urgent ? "var(--bad)" : undefined }}>{urgent}</div></div>
         <div className="tile"><div className="k">Covered by another station</div><div className="v" style={{ color: covered ? "var(--ok)" : undefined }}>{covered}</div></div>
       </div>
+      {v.standby && (
+        <div className="card">
+          <h2>Standby coverage</h2>
+          <p className="small muted">Read-only simulation of losing one station. Only successful checks within {Math.round(v.standby.max_age_s / 3600)} hours count; this does not transfer control or guarantee future radio reach.</p>
+          <div className="row small"><strong>{v.standby.verified} / {v.standby.targets} repeaters recently checked</strong>
+            <span className="muted">{v.standby.unknown} without recent evidence</span></div>
+          <div className="tablewrap"><table>
+            <thead><tr><th>Station offline</th><th>Checked here</th><th>Still covered</th><th>Coverage lost</th></tr></thead>
+            <tbody>{v.standby.scenarios.map((s) => <tr key={s.id}>
+              <td>{s.name}{s.me ? " (this station)" : ""}</td><td>{s.checked_here}</td>
+              <td>{s.retained}</td><td className={s.lost ? "t-warn" : ""}>{s.lost}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </div>
+      )}
       <div className="card tablewrap" style={{ padding: 0 }}>
         <table>
           <thead><tr><th>Repeater</th><th>Battery</th><th>Outlook</th><th>Clock</th><th>Checked</th><th>Checked by</th></tr></thead>
