@@ -58,6 +58,10 @@ FLOWS: tuple[Flow, ...] = (
          False, ("terrain",), lambda c: True, "Used when you open Coverage"),
     Flow("maps", "Base map tiles", "Asks the map tile server for the map squares you look at or download.",
          False, ("maps",), lambda c: True, "Used when a map is on screen"),
+    Flow("weather_radar", "NOAA weather radar",
+         "Asks NOAA/NWS (mapservices.weather.noaa.gov) for radar images of the US map squares you look at on the "
+         "live map, which shows roughly which area you're viewing. Nothing the radios heard.",
+         False, ("weather",), lambda c: c.weather_radar, "Settings › Weather radar"),
     Flow("updates", "Update check", "Asks GitHub for the newest NOTORYX Ops release. Sends nothing about you.",
          False, ("updates",), lambda c: True, "Admins, every 6 hours"),
 )

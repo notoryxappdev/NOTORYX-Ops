@@ -468,6 +468,18 @@ export default function Settings() {
         </div>
 
         <div className="card">
+          <h2>Weather radar</h2>
+          <div className="small muted" style={{ marginBottom: 10 }}>
+            NOAA/NWS radar on the live map, under the mesh. The station asks mapservices.weather.noaa.gov for the radar images of
+            the map squares you look at, so turning this on adds an outgoing connection (listed on the Station page). US only:
+            the lower 48, Alaska, Hawaii, Puerto Rico and Guam. It is not a warning service and shows no watches or warnings.
+          </div>
+          <Field label="Weather radar" hint="Each browser then picks Show weather radar on the live map. Off by default.">
+            <input type="checkbox" checked={!!s.integrations.weather_radar} onChange={(e) => set("integrations.weather_radar", e.target.checked)} />
+          </Field>
+        </div>
+
+        <div className="card">
           <h2>Share with meshmayhem.org</h2>
           <div className="small muted" style={{ marginBottom: 6 }}>
             Two optional ways to add this station to the public numbers on meshmayhem.org. Both are off until you turn them on, and neither sends names, messages, keys or positions.

@@ -3,6 +3,11 @@
 What changed in each NOTORYX Ops build. Test builds are published as `v<version>-test.<n>`.
 Written from the git history; versions with no notes were version bumps that shipped the changes above them.
 
+## Unreleased
+
+- **Source down or just quiet:** an empty map or packet list now says whether a source can't be reached (station radio unplugged, MQTT broker or CoreScope server down, an observer that stopped reporting) or everything is connected and the mesh is quiet. Each source and observer shows its status and when it was last healthy: in the live map's key, on the Observers page, and on the Station page. MQTT status messages count as an observer's sign of life. New `/api/sources`.
+- **Weather radar (optional, off by default):** NOAA/NWS radar under the mesh on the live map, fetched by the station so it shows in **What leaves this station** while on. US only (lower 48, Alaska, Hawaii, Puerto Rico, Guam), refreshed every 2 minutes, and labelled as not a warning service. The map says when NOAA stops answering, so no radar isn't read as no rain. Turn it on in Settings › Weather radar.
+
 ## 0.1.40 (17 December 2026)
 
 - **SOS alarm:** an SOS from the NOTORYX phone apps fills every open dashboard page, and the kiosk screen, with an alarm showing the sender, their position if there is one, and the time. It stays until an operator acknowledges it, and who acknowledged it and when is saved. Repeats from the same sender update the one alarm. It also goes to Discord, ntfy and the webhook at the highest priority. A Need help check-in raises the same alarm.

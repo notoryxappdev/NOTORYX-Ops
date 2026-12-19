@@ -28,12 +28,14 @@ from .netstats import StatsPush
 from .planning import Planner
 from .radio import RadioLink
 from .store import Store
+from .weather import Radar
 
 log = logging.getLogger(__name__)
 
 
 class Station:
-    def __init__(self, cfg: Config, store: Store | None = None, terrain_fetch=None, addon_factories=None, maps_fetch=None):
+    def __init__(self, cfg: Config, store: Store | None = None, terrain_fetch=None, addon_factories=None, maps_fetch=None,
+                 radar_fetch=None):
         self.cfg = cfg
         self.started_at = time.time()
         self.store = store or Store(cfg.db_path)
@@ -62,6 +64,7 @@ class Station:
         self.fleet.emergency = self.emergency
         self.planner = Planner(cfg, self.store, fetch=terrain_fetch)
         self.maps = MapCache(cfg.data_dir / "maps.sqlite", fetch=maps_fetch)
+        self.radar = Radar(lambda: self.cfg.weather_radar, fetch=radar_fetch)
         self.auth = Auth(cfg, self.store)
         self.ha = HomeAssistant(cfg, self.store, self)
         self.pg = PostgresArchive(cfg, self.store)

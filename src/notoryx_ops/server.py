@@ -42,7 +42,9 @@ from . import (
     rfstats,
     selfcheck,
     settings,
+    sources,
     updates,
+    weather,
     who_repeats,
 )
 from .auth import COOKIE, RANK, SESSION_DAYS, is_local
@@ -959,7 +961,18 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
 
     @app.get("/api/observers")
     def observers():
-        return mark(analytics.observer_stats(st.store))
+        rows = mark(analytics.observer_stats(st.store))
+        status = {o["name"]: o for o in sources.collect(st)["observers"]}
+        for r in rows:
+            s = status.get(r["name"]) or {}
+            r.update({k: s.get(k) for k in ("status", "feed", "feed_name", "feed_status", "last_healthy", "alive_at",
+                                            "offline_at")})
+        return rows
+
+    @app.get("/api/sources")
+    def source_health():
+        """Each packet source and observer: reachable or down, carrying traffic or quiet, and when it was last healthy."""
+        return sources.collect(st)
 
     # ---- analytics ------------------------------------------------------------
     @app.get("/api/analytics/heatmap")
@@ -1440,6 +1453,24 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
         except maps.Offline as exc:
             raise HTTPException(503, "Map icons not on the station.") from exc
         return cached(data, ctype, days=7)
+
+    # ---- weather radar ----------------------------------------------------------
+    @app.get("/api/weather")
+    def weather_info():
+        """Whether the radar overlay is on, its coverage limits, and whether NOAA answered lately."""
+        return {**st.radar.info(), "dark": st.dark.active}
+
+    @app.get("/maps/weather/radar/{z}/{x}/{y}.png", include_in_schema=False)
+    async def radar_tile(z: int, x: int, y: int):
+        try:
+            data = await asyncio.to_thread(st.radar.tile, z, x, y)
+        except weather.RadarOff as exc:
+            raise HTTPException(404, "Weather radar is off. An admin can turn it on in Settings.") from exc
+        except weather.RadarUnreachable:
+            return Response(status_code=204, headers={"cache-control": "no-store"})
+        if data is None:  # outside US coverage
+            return Response(status_code=204, headers={"cache-control": "public, max-age=3600"})
+        return Response(data, media_type="image/png", headers={"cache-control": f"max-age={weather.TTL_S}"})
 
     @app.get("/api/maps")
     def map_summary():

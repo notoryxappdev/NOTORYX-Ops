@@ -10,11 +10,15 @@ import PacketDetail from "../components/PacketDetail";
 import { NodePackets, escapeHtml, makeHopFinder, pathMeaning, recentPacketsHtml, senderHop, traceGeoJson, traceLine } from "../trace";
 import { CARDINAL_AT, Rect, distanceM, freeRect, inRect, inset, pullInside, ringFeatures, ringStep } from "../rings";
 import { useMeshtasticAddon } from "../components/Meshtastic";
+import { SourceList } from "../components/SourceStatus";
+import { Sources, emptyFeedText, needsAttention } from "../sourceStatus";
 
 const ROUTE_MS = 2600;
 const SPEEDS = [1, 10, 60, 300];
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 const RINGS_KEY = "notoryx-ops-range-rings";
+const RADAR_KEY = "notoryx-ops-weather-radar";
+const RADAR_TILES = "/maps/weather/radar/{z}/{x}/{y}.png";
 const MESH_KEY = "notoryx-ops-map-mesh";
 type MapMesh = "meshcore" | "meshtastic" | "both";
 const MESHCORE_LAYERS = ["links", "routes", "pings", "tracecase", "trace", "tracegap", "owned", "nodes", "labels", "tracestops", "tracetags"];
@@ -53,6 +57,23 @@ function loadRings(): boolean {
     return localStorage.getItem(RINGS_KEY) === "1";
   } catch {
     return false;
+  }
+}
+
+/** Whether this browser asked for the weather radar layer. Off until someone turns it on. */
+function loadRadar(): boolean {
+  try {
+    return localStorage.getItem(RADAR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveRadar(on: boolean) {
+  try {
+    localStorage.setItem(RADAR_KEY, on ? "1" : "0");
+  } catch {
+    /* the choice lasts for this page only */
   }
 }
 
@@ -104,6 +125,15 @@ export default function LiveMap() {
   const { data: nodes, reload: reloadNodes } = useApi<Node[]>("/api/nodes?include_ignored=true", 60000);
   const { data: info } = useApi<any>("/api/station", 60000);
   const [rings, setRings] = useState(loadRings);
+  // Which sources are reachable, so an empty map or feed says whether a source is down or the mesh is quiet.
+  const { data: srcs } = useApi<Sources>("/api/sources", 30000);
+  const { data: wx, reload: reloadWx } = useApi<any>("/api/weather", 60000);
+  const [radar, setRadarState] = useState(loadRadar);
+  const setRadar = (on: boolean) => {
+    setRadarState(on);
+    saveRadar(on);
+  };
+  const radarOn = radar && !!wx?.enabled;
   const { data: fleet } = useApi<any[]>("/api/fleet", 60000);
   const { data: links } = useApi<any[]>("/api/links", 120000);
   const hasMt = useMeshtasticAddon();
@@ -486,6 +516,35 @@ export default function LiveMap() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rings, home?.[0], home?.[1], ready, units]);
 
+  // NOAA/NWS radar under the mesh layers. The station fetches the images (see Settings › Weather radar).
+  useEffect(() => {
+    const m = map.current;
+    if (!ready || !m) return;
+    const drop = () => {
+      if (m.getLayer("radar")) m.removeLayer("radar");
+      if (m.getSource("radar")) m.removeSource("radar");
+    };
+    if (!radarOn) {
+      drop();
+      return;
+    }
+    const tiles = () => [`${RADAR_TILES}?t=${Math.floor(Date.now() / 120000)}`];
+    if (!m.getSource("radar")) {
+      m.addSource("radar", { type: "raster", tiles: tiles(), tileSize: 256, minzoom: wx?.min_zoom ?? 2, maxzoom: wx?.max_zoom ?? 10, attribution: wx?.attribution || "Radar: NOAA/NWS" });
+      const below = ["rings", "links"].find((id) => m.getLayer(id));
+      m.addLayer({ id: "radar", type: "raster", source: "radar", paint: { "raster-opacity": 0.6, "raster-fade-duration": 0 } }, below);
+      window.setTimeout(reloadWx, 4000); // the first images say whether NOAA answers
+    }
+    // New radar images every two minutes, and the radar's status (reachable or not) with them.
+    const every = window.setInterval(() => {
+      if (document.hidden) return;
+      (m.getSource("radar") as maplibregl.RasterTileSource | undefined)?.setTiles(tiles());
+      window.setTimeout(reloadWx, 5000);
+    }, 120000);
+    return () => window.clearInterval(every);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [radarOn, ready]);
+
   useEffect(() => {
     if (ready && map.current) drawStatic(map.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -677,6 +736,15 @@ export default function LiveMap() {
           {rings ? "Hide range rings" : "Show range rings"}
         </button>
         {rings && !home && <span className="small" role="status" style={{ color: "var(--warn)", maxWidth: 200 }}>The station radio's position isn't known, so range rings can't be drawn. Set a position on the radio.</span>}
+        {wx?.enabled && (
+          <>
+            <button type="button" className="small-btn" aria-pressed={radar} onClick={() => setRadar(!radar)} style={{ alignSelf: "flex-start" }}>
+              {radar ? "Hide weather radar" : "Show weather radar"}
+            </button>
+            {radar && <RadarNote wx={wx} />}
+          </>
+        )}
+        {srcs && <SourceList data={srcs} compact open={needsAttention(srcs.summary)} />}
       </div>
       <div className="overlay feed" aria-live="polite">
         <div className="row" style={{ marginBottom: 6 }}>
@@ -689,7 +757,12 @@ export default function LiveMap() {
             </button>
           )}
         </div>
-        {feed.length === 0 && <div className="empty small">Waiting for packets…</div>}
+        {feed.length === 0 && (
+          <div className="empty small" role="status">{mode === "live" ? emptyFeedText(srcs?.summary) : "Waiting for packets…"}</div>
+        )}
+        {feed.length > 0 && mode === "live" && srcs && srcs.summary.down > 0 && (
+          <div className="small" role="status" style={{ color: "var(--warn)", marginBottom: 6 }}>{srcs.summary.text}</div>
+        )}
         {feed.map((p, i) => (
           <div
             className={`pk ${sel?.hash === p.hash ? "sel" : ""}`}
@@ -777,6 +850,27 @@ export default function LiveMap() {
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+/** The radar layer's limits, and whether NOAA answered lately (an empty radar can mean no rain or no answer). */
+function RadarNote({ wx }: { wx: any }) {
+  const down = wx.status === "down" || wx.dark;
+  return (
+    <div className="small" style={{ maxWidth: 230 }}>
+      <div>
+        <span className={`pill ${down ? "bad" : wx.status === "live" ? "ok" : "plain"}`}>
+          {wx.dark ? "Cut (dark)" : wx.status === "down" ? "Radar unreachable" : "Radar"}
+        </span>{" "}
+        <span className="faint">{wx.attribution}</span>
+      </div>
+      {wx.status === "down" && !wx.dark && (
+        <div style={{ color: "var(--bad)" }}>
+          NOAA didn't answer{wx.last_ok ? `; last radar image ${ago(wx.last_ok)}` : ""}. An empty radar now doesn't mean dry weather.
+        </div>
+      )}
+      <div className="faint">{wx.coverage} {wx.not_a_warning}</div>
     </div>
   );
 }

@@ -10,7 +10,7 @@ NOTORYX Ops runs on a Raspberry Pi, a Mac (as its own app window) or in Docker, 
 
 ## What it does
 
-- **Live map:** every packet heard by the station radio and by observers on MQTT brokers, drawn as routes on the map as it arrives, with a 24-hour replay, range rings around your station, faded stale nodes and an ignore list for noisy ones.
+- **Live map:** every packet heard by the station radio and by observers on MQTT brokers, drawn as routes on the map as it arrives, with a 24-hour replay, range rings around your station, faded stale nodes and an ignore list for noisy ones. When the feed is empty or thin, the map says whether a source is unreachable (radio unplugged, broker or observer down, with when it was last healthy) or the mesh is just quiet. An optional NOAA/NWS weather radar layer (US only, off by default, not a warning service) can go under the mesh.
 - **CoreScope servers:** add your area's public CoreScope server and see what the whole network hears, with no MQTT broker of your own. The live feed comes in as it happens, the packets missed while the station was off are fetched when it reconnects, and the server's node list fills the map in seconds on a new station. Observations already heard over MQTT are not counted twice. Read only: nothing from the station radio is sent.
 - **Direct messages:** chat with any node in the station radio's contacts from the Messages page. Each message shows sending, sent and delivered (with the round-trip time), retries up to three times with a flood on the last try, and lists the repeaters that passed it on and the observers that heard it.
 - **Packets, nodes and observers:** a packet feed with a decoder, a node list with type, prefix, last heard, best SNR and position, and the health of each observer.
