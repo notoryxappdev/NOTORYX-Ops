@@ -353,6 +353,14 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
         ids = [x.strip() for x in links.split(",") if x.strip()][:80]
         return await asyncio.to_thread(netgraph.what_if, st.store, ids, max(1, min(int(hours), 24 * 14)))
 
+    @app.get("/api/netgraph/outage")
+    async def mesh_graph_outage(nodes: str = "", hours: int = 24):
+        """Estimate how maintenance outages affect observed graph reachability. Read-only."""
+        if len(nodes) > 2048:
+            raise ValueError("Outage selection is too long")
+        ids = [x.strip() for x in nodes.split(",") if x.strip()]
+        return await asyncio.to_thread(netgraph.outage, st.store, ids, max(1, min(int(hours), 24 * 14)))
+
     @app.exception_handler(RadioError)
     async def radio_error(_req, exc: RadioError):
         return JSONResponse({"detail": str(exc)}, status_code=503)

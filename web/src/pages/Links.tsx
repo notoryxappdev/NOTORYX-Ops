@@ -11,6 +11,17 @@ type GLink = { a: string; b: string; count: number; snr: number | null; quality:
 type Spof = { id: string; name: string; cuts_off: number; cut_off: { id: string; name: string }[] };
 type Graph = { hours: number; nodes: GNode[]; links: GLink[]; single_points: Spof[]; summary: Record<string, number> };
 
+type Outage = {
+  reachable_before: number;
+  reachable_after: number;
+  additional_unreachable: number;
+  selected_reachable_nodes: number;
+  unknown_count: number;
+  observers_before: number;
+  observers_after: number;
+  unreachable: { id: string; name: string }[];
+};
+
 type WhatIf = {
   links: { id: string; name: string }[];
   single_points_before: number;
@@ -70,6 +81,21 @@ export default function Links() {
   const units = useUnits();
   const choices = radiusChoices(units, "small");
   const [planning, setPlanning] = useState(false);
+  const [outageIds, setOutageIds] = useState<string[]>([]);
+  const [outage, setOutage] = useState<Outage | null>(null);
+  const [outageErr, setOutageErr] = useState<string | null>(null);
+  const outageKey = outageIds.join(",");
+  useEffect(() => {
+    let stale = false;
+    setOutage(null);
+    setOutageErr(null);
+    if (outageKey) {
+      api<Outage>(`/api/netgraph/outage?hours=${hours}&nodes=${encodeURIComponent(outageKey)}`)
+        .then((r) => !stale && setOutage(r))
+        .catch((e) => !stale && setOutageErr(e.message));
+    }
+    return () => { stale = true; };
+  }, [hours, outageKey]);
   const [spot, setSpot] = useState<[number, number] | null>(null);
   const [km, setKm] = useState(10);
   const [skip, setSkip] = useState<Record<string, boolean>>({});
@@ -276,6 +302,37 @@ export default function Links() {
           <div className="small" style={{ marginTop: 6 }}>
             Without <strong>{focused.name}</strong>, these lose their only path to the station:{" "}
             <span className="muted">{focused.cut_off.map((c) => c.name).join(", ")}</span>
+          </div>
+        )}
+        <div className="flabel" style={{ marginTop: 12 }}>Maintenance outage simulation</div>
+        <div className="small muted">Estimate reachability if up to ten of your observed nodes or stations are offline. Historical links are not guaranteed routes; nothing is sent or changed.</div>
+        <div className="row" style={{ marginTop: 6 }}>
+          <select aria-label="Add unavailable node" value="" disabled={outageIds.length >= 10}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (id) setOutageIds((ids) => ids.includes(id) || ids.length >= 10 ? ids : [...ids, id]);
+            }}>
+            <option value="">Select a node or observer</option>
+            {(g?.nodes || []).filter((n) => !outageIds.includes(n.id)).map((n) =>
+              <option key={n.id} value={n.id}>{n.name} ({n.kind})</option>)}
+          </select>
+          <button onClick={() => setOutageIds([])} disabled={!outageIds.length}>Clear</button>
+        </div>
+        {outageIds.map((id) => (
+          <button key={id} aria-label={`Remove ${g?.nodes.find((n) => n.id === id)?.name || id} from simulation`}
+            onClick={() => setOutageIds((ids) => ids.filter((x) => x !== id))}>
+            {g?.nodes.find((n) => n.id === id)?.name || id} ×
+          </button>
+        ))}
+        {outageErr && <div className="err" role="alert">{outageErr}</div>}
+        {outageIds.length > 0 && !outage && !outageErr && <div className="small muted" role="status">Estimating…</div>}
+        {outage && (
+          <div className="note" role="status">
+            <strong>{outage.reachable_before} → {outage.reachable_after}</strong> reachable nodes.
+            {" "}{outage.additional_unreachable} additional nodes lose reachability; {outage.selected_reachable_nodes} selected nodes are offline.
+            {" "}Observers: {outage.observers_before} → {outage.observers_after}.
+            {outage.unknown_count > 0 && <div>{outage.unknown_count} selections are outside the current graph.</div>}
+            {outage.unreachable.length > 0 && <div className="small">{outage.unreachable.map((n) => n.name).join(", ")}</div>}
           </div>
         )}
         <div className="flabel" style={{ marginTop: 12 }}>What if I add a repeater?</div>
