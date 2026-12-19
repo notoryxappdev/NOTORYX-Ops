@@ -188,8 +188,23 @@ class Station:
         elif was and not on:
             await self._connect_out()
             self.alerts.deliver_held()
+        if on != was:
+            await self._tell_addons_dark(on)
         self.hub.publish({"type": "dark", **self.dark.view()})
         return self.dark.view()
+
+    async def _tell_addons_dark(self, on: bool) -> None:
+        """Add-ons that connect out themselves stop on Go dark and start again on Go live."""
+        for a in self.addons:
+            hook = getattr(a, "on_dark", None)
+            if hook is None:
+                continue
+            try:
+                result = hook(on)
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:  # noqa: BLE001 - one add-on must not keep the rest connected
+                log.exception("add-on %s didn't handle %s", a.id, "Go dark" if on else "Go live")
 
     def _radio_key(self) -> tuple:
         c = self.cfg

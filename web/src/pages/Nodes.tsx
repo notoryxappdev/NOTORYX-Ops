@@ -12,8 +12,8 @@ export default function Nodes() {
   const [q, setQ] = useState("");
   const [type, setType] = useState("");
   const [hideStale, setHideStale] = useState(false);
-  const [mesh, setMesh, hasMt] = useMeshTab();
-  const { data: mt } = useApi<any[]>(hasMt ? "/api/addons/meshtastic/nodes" : null, 60000);
+  const [mesh, setMesh, meshes] = useMeshTab();
+  const { data: mt } = useApi<any[]>(meshes.includes("meshtastic") ? "/api/addons/meshtastic/nodes" : null, 60000);
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return (data || []).filter(
@@ -30,7 +30,7 @@ export default function Nodes() {
     <>
       <div className="top">
         <h1>Nodes</h1>
-        {hasMt && <MeshTabs mesh={mesh} onChange={setMesh} counts={{ meshcore: data?.length, meshtastic: mt?.length }} />}
+        <MeshTabs mesh={mesh} onChange={setMesh} meshes={meshes} counts={{ meshcore: data?.length, meshtastic: mt?.length }} />
         <span className="muted small">
           {mesh === "meshtastic" ? "Every node the station's Meshtastic radio knows." : <>Every node this station has heard.{" "}
           {staleAfter ? `Nodes not heard for ${staleAfter >= 24 ? `${staleAfter / 24} d` : `${staleAfter} h`} are marked stale (${staleCount} now).` : "Stale marking is off."}</>}

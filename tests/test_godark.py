@@ -326,6 +326,8 @@ def test_dark_station_starts_without_connecting_out(tmp_path):
     ("POST", "/api/addons/meshtastic/send"), ("GET", "/api/addons/meshtastic/nodes/5/metadata"),
     ("POST", "/api/addons/meshtastic/nodes/5/reboot"), ("POST", "/api/addons/meshtastic/install"),
     ("POST", "/api/dms/" + "ab" * 32),
+    ("POST", "/api/addons/meshtastic/dms/!a1b2c3d4"), ("POST", "/api/addons/meshtastic/dms/305419896"),
+    ("POST", "/api/addons/reticulum/dms/" + "ab" * 16), ("POST", "/api/addons/reticulum/announce"),
 ])
 def test_dark_gate_covers_every_way_out(method, path):
     assert godark.blocks(method, path)
@@ -336,6 +338,8 @@ def test_dark_gate_covers_every_way_out(method, path):
     ("POST", "/api/sos/3/ack"), ("POST", "/api/dark"), ("GET", "/api/field/status"), ("PUT", "/api/settings"),
     ("POST", "/api/fleet"), ("GET", "/api/fleet"), ("GET", "/api/addons/meshtastic/messages"),
     ("GET", "/api/dms"), ("GET", "/api/dms/" + "ab" * 32), ("POST", "/api/dms/" + "ab" * 32 + "/read"),
+    ("GET", "/api/addons/meshtastic/dms/!a1b2c3d4"), ("POST", "/api/addons/meshtastic/dms/!a1b2c3d4/read"),
+    ("GET", "/api/addons/reticulum/dms"), ("POST", "/api/addons/reticulum/dms/" + "ab" * 16 + "/read"),
 ])
 def test_dark_gate_leaves_looking_and_local_changes_alone(method, path):
     assert not godark.blocks(method, path)

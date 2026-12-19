@@ -10,6 +10,11 @@ The entry point is a callable that takes an :class:`AddonContext` and returns an
   router    optional FastAPI APIRouter, served under /api/addons/<id>
   page_dir  optional folder of static files, served at /addons/<id>/
   start() / stop() / info()
+  flows()   optional: what the add-on itself sends out of the station, listed on the Station page
+            beside the station's own flows. Each is a dict with id, name, sends, radio_data, on
+            and setting, as in notoryx_ops.privacy.
+  on_dark(dark)  optional, may be async: called on Go dark (True) and Go live (False). An add-on
+            that connects out or transmits on its own must stop on Go dark.
 
 Add-ons keep their own licence. NOTORYX Ops itself stays MIT whatever is installed beside it.
 Settings live in the station's config file under [addons.<id>] and may hold strings, numbers,

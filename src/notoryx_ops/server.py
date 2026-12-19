@@ -397,7 +397,19 @@ def create_app(cfg: Config, station: Station | None = None) -> FastAPI:
     def privacy_flows():
         """Everything that can leave this station, whether it's on, and where to turn it off."""
         dark = st.dark.active
-        return {"dark": dark, "flows": [{**f, "cut": dark} for f in privacy.view(cfg)]}
+        flows = privacy.view(cfg)
+        for a in st.addons:
+            declared = getattr(a, "flows", None)
+            if declared is None:
+                continue
+            try:
+                flows += [{"id": f"addon:{a.id}:{f['id']}", "name": f["name"], "sends": f["sends"],
+                           "radio_data": bool(f["radio_data"]), "on": bool(f["on"]), "setting": f["setting"]}
+                          for f in declared()]
+            except Exception:  # noqa: BLE001 - an add-on that can't say what it sends is listed as unknown
+                flows.append({"id": f"addon:{a.id}", "name": a.name, "sends": "This add-on couldn't say what it sends.",
+                              "radio_data": True, "on": True, "setting": "Add-ons"})
+        return {"dark": dark, "flows": [{**f, "cut": dark} for f in flows]}
 
     # ---- go dark --------------------------------------------------------------
     @app.get("/api/dark")

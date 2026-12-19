@@ -22,6 +22,7 @@ export type MtMsg = {
   channel: number;
   from_name: string | null;
   from_id: string;
+  from_num?: number | null;
   text: string;
   hops: number | null;
   snr: number | null;

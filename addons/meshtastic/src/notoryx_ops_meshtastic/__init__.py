@@ -22,7 +22,7 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-__version__ = "0.1.7"
+__version__ = "0.1.8"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS mt_templates (
@@ -89,6 +89,7 @@ class MeshtasticAddon:
 
     def __init__(self, ctx, iface_factory=None):
         from .bridge import Bridge
+        from .dms import MeshtasticDms
         from .link import MeshtasticLink
 
         self.ctx = ctx
@@ -99,6 +100,8 @@ class MeshtasticAddon:
         self.store.db.executescript(SCHEMA)
         self.link = MeshtasticLink(self.settings, on_text=self._on_text, iface_factory=iface_factory)
         self.link.is_dark = self.is_dark
+        self.dms = MeshtasticDms(self.store, self.station.hub, self.link)
+        self.link.on_routing = self._on_routing
         self.bridge = Bridge(self.settings, self.station, self.link)
         self.jobs = Jobs()
         self.page_dir = str(Path(__file__).parent / "page")
@@ -111,9 +114,16 @@ class MeshtasticAddon:
         dark = getattr(self.station, "dark", None)
         return bool(dark is not None and dark.active)
 
+    def _on_routing(self, packet: dict[str, Any]) -> None:
+        try:
+            self.dms.on_routing(packet)
+        except Exception:  # noqa: BLE001 - a receipt we can't read must not stop the radio
+            log.exception("couldn't read a Meshtastic acknowledgement")
+
     def _on_text(self, packet: dict[str, Any]) -> None:
         try:
             self.keep_message(packet)
+            self.dms.on_text(packet)
         except Exception:  # noqa: BLE001 - never lose the bridge over a storage problem
             log.exception("couldn't store a Meshtastic message")
         try:
